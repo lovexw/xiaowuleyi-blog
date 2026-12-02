@@ -425,6 +425,9 @@ a.wx-account:hover { opacity: 0.75; }
 }
 .wb-action:hover { color: var(--wx-accent); border-color: var(--wx-accent); }
 .wb-action b { font-weight: 500; font-variant-numeric: tabular-nums; }
+/* 阅读量是静态文本不是按钮：沿用胶囊外观，但不给指针与悬停变色（别让人以为能点） */
+.wb-views { cursor: default; }
+.wb-views:hover { color: var(--wx-sub); border-color: var(--wx-line); }
 
 /* 管理员登录：卡片底栏右侧管理操作（访客 HTML 不渲染，交互在 site.js） */
 .wb-admin { margin-left: auto; display: inline-flex; gap: 2px; flex-shrink: 0; }

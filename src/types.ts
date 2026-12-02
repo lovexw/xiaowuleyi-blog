@@ -54,6 +54,8 @@ export interface WeiboRow {
   status: PostStatus
   pinned: number
   likes: number
+  /** 阅读量（前端曝光埋点累加，每人每条一次）：src/api.ts /public/weibo/views） */
+  views: number
   published_at: number | null
   created_at: number
   updated_at: number

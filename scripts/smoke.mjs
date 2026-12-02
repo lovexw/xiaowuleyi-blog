@@ -531,6 +531,67 @@ try {
     await check('GET', `/weibo?wb=${wbId}`, 200)
   }
 
+  // ── 微博阅读量（前端曝光埋点上报，服务端只做限流 + 可见性过滤）──
+  // 关键不在数字本身，而在「谁允许被计数」：草稿 / 回收站 / 窗口外一条都不许加；
+  // 站长自己登录着上报也不算（后台自查不该把公开数字顶上去）
+  console.log('\n▸ 微博阅读量上报')
+  {
+    const mk = await raw('POST', '/api/admin/weibo', {
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ content: '冒烟阅读量临时微博', status: 'published' }),
+    })
+    const mkBody = await mk.json().catch(() => null)
+    const vid = mkBody && mkBody.weibo && mkBody.weibo.id
+    results.push(['微博阅读量：建临时微博', mk.status === 200 && !!vid])
+    console.log(`  ${mk.status === 200 && !!vid ? '✓' : '✗'} 微博阅读量：建临时微博（id ${vid}）`)
+    if (vid) {
+      const viewsOf = async () => {
+        const r = await raw('GET', `/api/admin/weibo/${vid}`, { headers: { Cookie: cookie } })
+        const d = await r.json().catch(() => null)
+        return d && d.weibo ? Number(d.weibo.views || 0) : -1
+      }
+      // 重复 id + 不存在的 id：一次请求只该加 1（服务端去重，且按 id 命中已发布行）
+      const r1 = await raw('POST', '/api/public/weibo/views', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: [vid, vid, 999999999, 'abc'] }),
+      })
+      const v1 = await viewsOf()
+      results.push(['微博阅读量：游客上报去重累加 = 1', r1.status === 200 && v1 === 1])
+      console.log(`  ${r1.status === 200 && v1 === 1 ? '✓' : '✗'} 微博阅读量：游客上报去重累加 = 1（views=${v1}）`)
+
+      // 站长自己登录着上报：服务端直接跳过，数字不动
+      const r2 = await raw('POST', '/api/public/weibo/views', {
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ ids: [vid] }),
+      })
+      const v2 = await viewsOf()
+      results.push(['微博阅读量：登录站长上报不计数', r2.status === 200 && v2 === 1])
+      console.log(`  ${r2.status === 200 && v2 === 1 ? '✓' : '✗'} 微博阅读量：登录站长上报不计数（views=${v2}）`)
+
+      // 前台卡片：阅读量是纯文本胶囊（span.wb-views），不是按钮
+      const pageHtml = await raw('GET', `/weibo?wb=${vid}`, { headers: { Cookie: cookie } })
+      const pageText = await pageHtml.text()
+      const hasViews = pageText.includes('class="wb-action wb-views"')
+      results.push(['微博阅读量：卡片底栏渲染阅读量', pageHtml.status === 200 && hasViews])
+      console.log(`  ${pageHtml.status === 200 && hasViews ? '✓' : '✗'} 微博阅读量：卡片底栏渲染阅读量`)
+
+      // 下架成草稿后上报无效（与点赞/评论同口径：非公开内容不进计数）
+      await raw('PUT', `/api/admin/weibo/${vid}`, {
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ content: '冒烟阅读量临时微博', status: 'draft' }),
+      })
+      await raw('POST', '/api/public/weibo/views', {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: [vid] }),
+      })
+      const v3 = await viewsOf()
+      results.push(['微博阅读量：草稿不计数', v3 === 1])
+      console.log(`  ${v3 === 1 ? '✓' : '✗'} 微博阅读量：草稿不计数（views=${v3}）`)
+
+      await raw('DELETE', `/api/admin/weibo/${vid}`, { headers: { Cookie: cookie } })
+    }
+  }
+
   // ── 文章列表「发布/下架」守卫（2026-10 安全复查 P0 回归）：PUT 缺键即保留 ──
   // 列表页状态切换只发 {status}，服务端必须保留正文/标签/分类——曾经整包 {...post}
   // 提交（列表项无 content 键）导致正文标签分类被清空且假成功

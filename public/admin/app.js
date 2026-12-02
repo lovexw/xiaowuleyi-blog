@@ -1102,7 +1102,7 @@ async function viewWeibo() {
           ${(w.topicList || []).length
             ? `<span class="wb-row-topics">${w.topicList.map((t) => `<a href="/weibo?topic=${encodeURIComponent(t)}" target="_blank">#${esc(t)}</a>`).join('')}</span>`
             : ''}
-          <span>${w.likes || 0} 赞 · ${w.commentCount || 0} 评</span>
+          <span>${w.views || 0} 阅读 · ${w.likes || 0} 赞 · ${w.commentCount || 0} 评</span>
           
           <span>${fmtDateTime(w.published_at || w.updated_at)}</span>
         </div>

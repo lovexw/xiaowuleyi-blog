@@ -1,5 +1,6 @@
-import type { CommentRow, PostRow, SettingsMap } from './types'
+import type { CommentRow, PostRow, SettingsMap, WeiboRow } from './types'
 import type { PostSort, WeiboVideoView } from './db'
+import { weiboImageList, weiboVideoView } from './db'
 import { assetUrl, assetVersion } from './assets'
 import { renderFooterHtml } from './hooks'
 import { outHref } from './outlink'
@@ -723,7 +724,28 @@ export interface WeiboItemView {
   created_at: number
   likes: number
   commentCount: number
+  /** 阅读量（前端曝光埋点累加，每人每条一次，见 src/api.ts /public/weibo/views）。0 也照常显示 */
+  views: number
   pinned?: boolean
+}
+
+/**
+ * 行 → 视图（pages.ts 五处构造点共用，新增字段只改这里）。
+ * `commentCount` 由调用方查 weiboCommentCountMap 后传入（批量取数的时机各不相同：微博页 / 首页流 /
+ * 搜索结果各有各的批量点，塞进来反而要多查一次）。图片/视频/时间三个派生口径也一并收口在此。
+ */
+export function weiboItemView(w: WeiboRow, commentCount = 0): WeiboItemView {
+  return {
+    id: w.id,
+    content: w.content,
+    images: weiboImageList(w),
+    video: weiboVideoView(w),
+    created_at: w.published_at ?? w.created_at,
+    likes: w.likes,
+    commentCount,
+    views: w.views,
+    pinned: !!w.pinned,
+  }
 }
 
 /** 微博时间：今年「10月3日 14:20」，往年带年份（北京时间口径，与 utils 时间函数一致）；en 换 Oct 3, 14:20 */
@@ -839,8 +861,25 @@ function heartSvg(size: number): string {
   return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true"><path d="M12 21s-7.5-4.9-10-9.3C.5 8.4 2.3 4.9 5.7 4.5c2-.2 3.9.8 5 2.5a5.7 5.7 0 0 1 5-2.5c3.4.4 5.2 3.9 3.7 7.2C19.5 16.1 12 21 12 21z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`
 }
 
-/** 微博卡片底栏：点赞（同文章 like-btn，data-type=weibo）+ 评论数（点开卡片内折叠评论区）+ 分享卡片 */
+/** 眼睛（阅读量）图标：与点赞同规格，纯装饰文本（不可点） */
+function eyeSvg(size: number): string {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>`
+}
+
+/** 阅读量文案：四位数以内原样，上万折成「1.2 万」（与后台统计卡同一取舍，别让底栏被数字撑开） */
+export function fmtWeiboViews(n: number): string {
+  const v = Math.max(0, Math.floor(n || 0))
+  if (v < 10000) return String(v)
+  return `${(v / 10000).toFixed(1).replace(/\.0$/, '')} 万`
+}
+
+/** 微博卡片底栏：阅读量（纯展示）+ 点赞（同文章 like-btn，data-type=weibo）+ 评论数（点开卡片内折叠评论区）+ 分享卡片 */
 export function weiboCardFoot(w: WeiboItemView, isAdmin?: boolean): string {
+  // 阅读量不是按钮：沿用 .wb-action 的胶囊外观，cursor/hover 由主题 CSS 的 .wb-views 覆盖成静态
+  const views = `<span class="wb-action wb-views" title="阅读量">
+  ${eyeSvg(16)}
+  <b>${esc(fmtWeiboViews(w.views))}</b>
+</span>`
   const like = `<button class="wb-action like-btn" type="button" data-type="weibo" data-id="${w.id}" data-likes="${w.likes}" aria-label="点赞">
   ${heartSvg(16)}
   <b class="like-count" data-count>${w.likes}</b>
@@ -854,7 +893,7 @@ export function weiboCardFoot(w: WeiboItemView, isAdmin?: boolean): string {
   <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 14V3.5m0 0L8.5 7m3.5-3.5L15.5 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M7.5 10.5H7a3 3 0 0 0-3 3V18a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-4.5a3 3 0 0 0-3-3h-.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
   <b>分享</b>
 </button>`
-  return `<footer class="wb-foot">${like}${cmt}${share}${isAdmin ? weiboAdminBar(w) : ''}</footer>`
+  return `<footer class="wb-foot">${views}${like}${cmt}${share}${isAdmin ? weiboAdminBar(w) : ''}</footer>`
 }
 
 /** 管理员登录时的发言身份行（文章/微博评论表单共用，免填昵称） */

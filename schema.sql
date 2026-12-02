@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS weibo (
   status       TEXT    NOT NULL DEFAULT 'published', -- draft | published
   pinned       INTEGER NOT NULL DEFAULT 0,          -- 置顶（最多 3 条，应用层限制）
   likes        INTEGER NOT NULL DEFAULT 0,
+  views        INTEGER NOT NULL DEFAULT 0,          -- 阅读量：前端曝光埋点累加（每条每浏览器一次，src/api.ts /public/weibo/views）
   published_at INTEGER,
   created_at   INTEGER NOT NULL,
   updated_at   INTEGER NOT NULL,

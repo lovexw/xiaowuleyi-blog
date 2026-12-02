@@ -27,8 +27,6 @@ import {
   postCommentCountMap,
   relatedPosts,
   weiboCommentCountMap,
-  weiboImageList,
-  weiboVideoView,
   type PostSort,
 } from './db'
 import { searchPages, searchPosts, searchWeibo } from './fts'
@@ -53,6 +51,7 @@ import {
   textHasTerm,
   toHomePost,
   stripCoverDuplicate,
+  weiboItemView,
 
   type CategoryLink,
   type NavPage,
@@ -343,15 +342,7 @@ async function renderList(
   const weibo = wb
     ? {
         total: wb.total,
-        items: wb.items.map((w) => ({
-          id: w.id,
-          content: w.content,
-          images: weiboImageList(w),
-          video: weiboVideoView(w),
-          created_at: w.published_at ?? w.created_at,
-          likes: w.likes,
-          commentCount: 0,
-        })),
+        items: wb.items.map((w) => weiboItemView(w)),
       }
     : null
 
@@ -368,16 +359,7 @@ async function renderList(
       wbFeedRaw.items.map((w) => w.id)
     )
     weiboFeed = {
-      items: wbFeedRaw.items.map((w) => ({
-        id: w.id,
-        content: w.content,
-        images: weiboImageList(w),
-        video: weiboVideoView(w),
-        created_at: w.published_at ?? w.created_at,
-        likes: w.likes,
-        commentCount: cmt.get(w.id) || 0,
-        pinned: !!w.pinned,
-      })),
+      items: wbFeedRaw.items.map((w) => weiboItemView(w, cmt.get(w.id) || 0)),
       total: wbFeedRaw.total,
       allowComments: settings.allowComments === '1',
       adminName: feedUser ? (feedUser.display_name || feedUser.username || '').slice(0, 24) : undefined,
@@ -392,16 +374,7 @@ async function renderList(
       wbSearch.items.map((w) => w.id)
     )
     searchWeiboView = {
-      items: wbSearch.items.map((w) => ({
-        id: w.id,
-        content: w.content,
-        images: weiboImageList(w),
-        video: weiboVideoView(w),
-        created_at: w.published_at ?? w.created_at,
-        likes: w.likes,
-        commentCount: cmt.get(w.id) || 0,
-        pinned: !!w.pinned,
-      })),
+      items: wbSearch.items.map((w) => weiboItemView(w, cmt.get(w.id) || 0)),
       total: wbSearch.total,
     }
   }
@@ -1042,16 +1015,7 @@ export async function renderWeibo(c: C, asHome = false): Promise<Response> {
     c.env.DB,
     r.items.map((w) => w.id)
   )
-  const items: WeiboItemView[] = r.items.map((w) => ({
-    id: w.id,
-    content: w.content,
-    images: weiboImageList(w),
-    video: weiboVideoView(w),
-    created_at: w.published_at ?? w.created_at,
-    likes: w.likes,
-    commentCount: cmtCounts.get(w.id) || 0,
-    pinned: !!w.pinned,
-  }))
+  const items: WeiboItemView[] = r.items.map((w) => weiboItemView(w, cmtCounts.get(w.id) || 0))
   const html = theme.weibo({
     settings,
     categories,

@@ -2839,6 +2839,46 @@ async function pageVisibleCutoff(db: D1Database, req: Request, settings: Awaited
   return pageWindowCutoff(settings, kind, { admin })
 }
 
+/* ---------------- 微博阅读量（公开，site.js 曝光埋点上报） ----------------
+ * 为什么不在 SSR 里 +1：/weibo 整页走边缘缓存（pagecache.ts，30 分钟），缓存命中时服务端根本
+ * 不知道有人看过；回源那一次又会给整页 15 条一起 +1——两头都不准。前端「滚进视口才算一次」
+ * 是唯一对得上的口径，顺带还有个好处：机器人多数不跑 JS，不会把阅读量刷虚。
+ *
+ * 去重放在客户端（localStorage 记住看过的 id，每条每浏览器只报一次，见 site.js initWeiboViews）；
+ * 服务端只做三件事——限流、剔除无效 id、确认目标仍是公开可读的已发布微博（窗口外/回收站/草稿
+ * 都不加）。不做服务端去重是刻意的：那需要一张 (vid, weibo_id) 明细表，为一个展示数字给每条
+ * 阅读写两行，与本站「派生数据能不算就不算」的口径冲突。代价是清空浏览器存储会重复计一次。
+ */
+api.post('/public/weibo/views', async (c) => {
+  // 60 次/10 分钟/IP：一次页面浏览只发一批（≤30 条），正常访客远够用；这是无鉴权的 D1 写面
+  if (!rateLimit(c.env, `wbview:${clientIp(c.req.raw)}`, 60, 10 * 60_000)) return c.json({ ok: true })
+  // 站长自己刷不算：阅读量是给读者看的数字，后台自查不该把它顶上去
+  if (await getSessionUser(c.env.DB, c.req.raw)) return c.json({ ok: true })
+  const body = await c.req.json<{ ids?: unknown }>().catch(() => null)
+  const raw = Array.isArray(body?.ids) ? body.ids.slice(0, 60) : []
+  const ids = [
+    ...new Set(
+      raw
+        .map((v) => (typeof v === 'number' || typeof v === 'string' ? parseId(String(v)) : null))
+        .filter((n): n is number => !!n)
+    ),
+  ].slice(0, 30)
+  if (!ids.length) return c.json({ ok: true })
+  const settings = await getSettings(c.env.DB)
+  // 站点可见窗口：窗口外微博不加（与点赞、评论列表同口径——窗口外的内容在公开面等于不存在）
+  const cutoff = await pageVisibleCutoff(c.env.DB, c.req.raw, settings, 'weibo')
+  const vis = cutoff ? ' AND COALESCE(published_at, created_at) >= ?' : ''
+  const ph = ids.map(() => '?').join(',')
+  // 一条 UPDATE 加完一批（不是逐条）：SQLite 单语句原子，省掉 N 次往返；失败也不影响页面
+  await c.env.DB.prepare(
+    `UPDATE weibo SET views = views + 1 WHERE id IN (${ph}) AND status = 'published' AND deleted_at IS NULL${vis}`
+  )
+    .bind(...ids, ...(cutoff ? [cutoff] : []))
+    .run()
+    .catch(() => {})
+  return c.json({ ok: true })
+})
+
 api.post('/public/like/weibo/:id', async (c) => {
   // 限流防脚本刷赞刷踩（正常用户连点几条微博远够用）
   if (!rateLimit(c.env, `like:${clientIp(c.req.raw)}`, 30, 10 * 60_000)) return jsonError('操作太频繁了，休息一下吧', 429)

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { friendLinkCards, weiboCards, weiboComposer, weiboHomeEntry, weiboVideoHtml, type WeiboItemView } from '../src/render.ts'
+import { friendLinkCards, fmtWeiboViews, weiboCards, weiboComposer, weiboHomeEntry, weiboItemView, weiboVideoHtml, type WeiboItemView } from '../src/render.ts'
 import { DEFAULT_SETTINGS, parseWeiboVideo, weiboImageList, weiboVideoView } from '../src/db.ts'
 import { MAX_UPLOAD_BYTES } from '../src/store.ts'
 import { esc } from '../src/utils.ts'
@@ -14,6 +14,7 @@ const item: WeiboItemView = {
   created_at: 1759651200000,
   likes: 3,
   commentCount: 1,
+  views: 128,
 }
 const base = { settings: DEFAULT_SETTINGS, items: [item], avatarHtml: '<i class="ava"></i>' }
 
@@ -286,4 +287,58 @@ test('site.js prepareVideo：只认文件头——声明成 quicktime 的 isom �
   const r4 = await api.prepareVideo(new File([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0])], 'd.webm', { type: '' }))
   assert.ok(!r4.error)
   assert.equal(r4.file!.type, 'video/webm')
+})
+
+// ── 微博阅读量（前端曝光埋点，服务端 /public/weibo/views 累加）──
+test('阅读量：四位数以内原样，上万折成「1.2 万」，脏值按 0', () => {
+  assert.equal(fmtWeiboViews(0), '0')
+  assert.equal(fmtWeiboViews(7), '7')
+  assert.equal(fmtWeiboViews(9999), '9999')
+  assert.equal(fmtWeiboViews(10000), '1 万')
+  assert.equal(fmtWeiboViews(12345), '1.2 万')
+  assert.equal(fmtWeiboViews(99999), '10 万')
+  // 负数 / undefined / NaN 一律 0：底栏不能出现 NaN
+  assert.equal(fmtWeiboViews(-3), '0')
+  assert.equal(fmtWeiboViews(NaN), '0')
+})
+
+test('阅读量：卡片底栏是纯文本胶囊（span.wb-views），不是按钮', () => {
+  const html = weiboCards(base)
+  assert.match(html, /<span class="wb-action wb-views" title="阅读量">/)
+  assert.match(html, /wb-views[\s\S]*?<b>128<\/b>/)
+  // 不能带 data-act / type=button 之类会让站点交互脚本认领的属性
+  assert.doesNotMatch(html, /<button[^>]*wb-views/)
+  assert.doesNotMatch(html, /wb-views[^>]*data-(?:type|id|slug)=/)
+})
+
+test('阅读量：0 也照常渲染（底栏结构不随数字出现/消失）', () => {
+  const html = weiboCards({ ...base, items: [{ ...item, views: 0 }] })
+  assert.match(html, /wb-views[\s\S]*?<b>0<\/b>/)
+})
+
+test('weiboItemView：行 → 视图统一收口，拷全 views / 图片 / 视频 / 评论数', () => {
+  const row = {
+    id: 7,
+    content: '一条微博',
+    images: '["/images/u/a.jpg"]',
+    video: '',
+    topics: '[]',
+    status: 'published' as const,
+    pinned: 1,
+    likes: 5,
+    views: 4321,
+    published_at: 1759651200000,
+    created_at: 1759600000000,
+    updated_at: 1759600000000,
+    deleted_at: null,
+  }
+  const v = weiboItemView(row, 2)
+  assert.equal(v.views, 4321)
+  assert.equal(v.likes, 5)
+  assert.equal(v.commentCount, 2)
+  assert.equal(v.pinned, true)
+  assert.deepEqual(v.images, ['/images/u/a.jpg'])
+  // 时间取 published_at 优先（草稿才回落 created_at）
+  assert.equal(v.created_at, 1759651200000)
+  assert.equal(weiboItemView({ ...row, published_at: null }).created_at, 1759600000000)
 })

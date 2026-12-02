@@ -3080,6 +3080,92 @@
   var searchInputs = document.querySelectorAll('form[action="/search"] input[name="q"]')
   for (var si = 0; si < searchInputs.length; si++) initSearchBox(searchInputs[si])
 
+  /* ---------------- 微博阅读量（曝光埋点，服务端见 src/api.ts /public/weibo/views） ----------------
+   * 微博页整页走边缘缓存：服务端渲染时 +1 会把「缓存命中」全漏掉，回源那一次又给整页 15 条
+   * 一起加——两头都不准。这里按卡片真正进入视口才算一次阅读（长卡片按「占屏 70%」放宽，
+   * 否则比屏幕还高的卡片永远到不了 50%）。同一浏览器对同一条只报一次：localStorage 记住
+   * 看过的 id（上限 600，超了淘汰最早的）。机器人多数不跑 JS，刷不虚这个数字；站长登录后
+   * 服务端直接跳过计数。没有 IntersectionObserver 的老浏览器不计数，页面照常。 */
+  ;(function () {
+    var KEY = 'xw_wb_seen'
+    var MAX_SEEN = 600
+    var cards = document.querySelectorAll('.wb-card[id^="wb-"]')
+    if (!cards.length || typeof IntersectionObserver !== 'function') return
+    var seen = {}
+    try {
+      seen = JSON.parse(localStorage.getItem(KEY) || '{}') || {}
+    } catch (e) {
+      seen = {}
+    }
+    var queue = []
+    var timer = 0
+    function saveSeen() {
+      var keys = Object.keys(seen)
+      if (keys.length > MAX_SEEN) {
+        keys.sort(function (a, b) {
+          return seen[a] - seen[b]
+        })
+        for (var i = 0; i < keys.length - MAX_SEEN; i++) delete seen[keys[i]]
+      }
+      try {
+        localStorage.setItem(KEY, JSON.stringify(seen))
+      } catch (e) {
+        /* 隐私模式 / 配额满：本次照常上报，只是下次可能重复计一次 */
+      }
+    }
+    function flush() {
+      timer = 0
+      if (!queue.length) return
+      var ids = queue
+      queue = []
+      saveSeen() // 先落盘：这一批发失败也不重复报
+      var body = JSON.stringify({ ids: ids })
+      if (navigator.sendBeacon) {
+        try {
+          if (navigator.sendBeacon('/api/public/weibo/views', new Blob([body], { type: 'application/json' }))) return
+        } catch (e) {
+          /* 退回 fetch */
+        }
+      }
+      fetch('/api/public/weibo/views', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: body,
+        credentials: 'same-origin',
+        keepalive: true,
+      }).catch(function () {})
+    }
+    var io = new IntersectionObserver(
+      function (entries) {
+        for (var i = 0; i < entries.length; i++) {
+          var en = entries[i]
+          if (!en.isIntersecting) continue
+          // 比屏幕还高的卡片：交集高度占屏 70% 以上也算看过了
+          var tall = en.intersectionRect && en.intersectionRect.height >= (window.innerHeight || 0) * 0.7
+          if (en.intersectionRatio < 0.5 && !tall) continue
+          io.unobserve(en.target)
+          var id = parseInt(String(en.target.id).slice(3), 10)
+          if (!id || seen[id]) continue
+          seen[id] = Date.now()
+          queue.push(id)
+          if (timer) clearTimeout(timer)
+          timer = setTimeout(flush, 1200)
+        }
+      },
+      { threshold: [0, 0.25, 0.5, 0.75, 1] }
+    )
+    for (var ci = 0; ci < cards.length; ci++) {
+      var cid = parseInt(String(cards[ci].id).slice(3), 10)
+      if (!cid || seen[cid]) continue
+      io.observe(cards[ci])
+    }
+    // 切页 / 关标签前补发：1.2 秒合并窗口里已经滚过去的那些不能丢
+    window.addEventListener('pagehide', function () {
+      if (timer) clearTimeout(timer)
+      flush()
+    })
+  })()
+
   /* ---------------- 访客统计打点（后台「统计」页，服务端见 src/stats.ts） ----------------
    * 只上报匿名访客 id / 路径 / 标题 / 来源域名，不碰 Cookie 不存 IP；
    * 页面带 <meta name="xw-stats" content="off">（后台关闭采集）时完全不发请求 */

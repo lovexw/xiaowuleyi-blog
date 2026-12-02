@@ -1160,6 +1160,9 @@ const SCHEMA_COLUMNS: { table: string; column: string; ddl: string }[] = [
   { table: 'posts', column: 'pinned', ddl: 'ALTER TABLE posts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0' },
   { table: 'weibo', column: 'published_at', ddl: 'ALTER TABLE weibo ADD COLUMN published_at INTEGER' },
   { table: 'weibo', column: 'likes', ddl: 'ALTER TABLE weibo ADD COLUMN likes INTEGER NOT NULL DEFAULT 0' },
+  // 微博阅读量（前端曝光埋点，src/api.ts /public/weibo/views）：微博页整页走边缘缓存，
+  // 服务端 SSR 计数会把缓存命中全漏掉，只能由客户端上报后累加；老库缺列时补 0 起步
+  { table: 'weibo', column: 'views', ddl: 'ALTER TABLE weibo ADD COLUMN views INTEGER NOT NULL DEFAULT 0' },
   { table: 'weibo', column: 'topics', ddl: "ALTER TABLE weibo ADD COLUMN topics TEXT NOT NULL DEFAULT '[]'" },
   { table: 'weibo', column: 'pinned', ddl: 'ALTER TABLE weibo ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0' },
   // 微博视频（B19）：一列存单个视频的 JSON（url + 封面帧 + 宽高），空串 = 无视频；写侧解析 parseWeiboVideo / 读侧过滤 weiboVideoView
