@@ -1265,6 +1265,50 @@
     var cpUploading = 0 // 在途上传计数（图 + 视频）：发布前必须归零，否则发布会把没传完的媒体静默丢掉
     var cpTipTimer = null
 
+    /* ---- 引用（转发）：发布框里的引用条 ----
+     * 没有发布框的页面（首页流、搜索页）点「引用」直接走链接 ?quote=<id>，服务端把引用条填好；
+     * 在当前页就把卡片内容抓过来就地填，不刷新、不丢已经打了一半的草稿。 */
+    var cpQuoteStrip = composerForm.querySelector('[data-quote-strip]')
+    var cpQuoteId = composerForm.querySelector('[data-quote-id]')
+    var cpQuoteText = composerForm.querySelector('[data-quote-text]')
+    var cpQuoteMeta = composerForm.querySelector('[data-quote-meta]')
+
+    function cpSetQuote(id, text, meta) {
+      if (!cpQuoteStrip || !cpQuoteId) return
+      cpQuoteId.value = id ? String(id) : ''
+      if (cpQuoteText) cpQuoteText.textContent = text || ''
+      if (cpQuoteMeta) cpQuoteMeta.textContent = meta || ''
+      if (id) cpQuoteStrip.removeAttribute('hidden')
+      else cpQuoteStrip.setAttribute('hidden', '')
+    }
+    function cpQuoteNow() {
+      return cpQuoteId ? Number(cpQuoteId.value) || 0 : 0
+    }
+    if (cpQuoteStrip) {
+      cpQuoteStrip.querySelector('[data-quote-del]')?.addEventListener('click', function () {
+        cpSetQuote(0, '', '')
+        cpMsg('已取消引用')
+      })
+    }
+    // 卡片底栏「引用」：只在当前页有发布框时拦下链接改成就地填充
+    document.addEventListener('click', function (e) {
+      var act = e.target && e.target.closest ? e.target.closest('[data-wb-quote]') : null
+      if (!act) return
+      var card = act.closest('.wb-card')
+      if (!card) return
+      var el = card.querySelector('.wb-text')
+      var time = card.querySelector('.wb-time')
+      var imgs = card.querySelectorAll('.wb-imgs img')
+      var text = el ? el.textContent.replace(/\s+/g, ' ').trim() : ''
+      if (text.length > 140) text = text.slice(0, 140) + '…'
+      if (!text && imgs.length) text = '（' + imgs.length + ' 张图）'
+      e.preventDefault()
+      cpSetQuote(act.getAttribute('data-wb-quote'), text, '引用 · ' + (time ? time.textContent.trim() : ''))
+      composerForm.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      if (cpText) cpText.focus({ preventScroll: true })
+      cpMsg('已引用这条微博，写点什么吧')
+    })
+
     function cpMsg(msg) {
       if (!cpTip) return
       cpTip.textContent = msg || ''
@@ -1457,12 +1501,14 @@
     function cpPublish(status) {
       if (cpUploading > 0) return cpMsg('还有图片/视频在上传中，等一下再发')
       var content = cpText ? cpText.value.trim() : ''
-      if (!content && !cpImages.length && !cpVideo) {
+      var quoteId = cpQuoteNow()
+      // 只引用不写字也是合法微博（纯转发）：引用本身算「有东西」
+      if (!content && !cpImages.length && !cpVideo && !quoteId) {
         cpMsg('写点什么，或者配张图 / 加段视频吧')
         return
       }
       cpButtons.forEach(function (b) { b.disabled = true })
-      postJSON('/api/admin/weibo', { content: content, images: cpImages, video: cpVideo, status: status })
+      postJSON('/api/admin/weibo', { content: content, images: cpImages, video: cpVideo, status: status, quoteId: quoteId })
         .then(function () {
           if (status === 'published') {
             reloadFresh()
@@ -1472,6 +1518,7 @@
           cpImages = []
           cpVideo = null
           cpVideoMeta = ''
+          cpSetQuote(0, '', '')
           cpRender()
           cpRenderVideo()
           cpMsg('草稿已保存，到后台「微博」页可继续编辑')
@@ -1932,6 +1979,18 @@
           saveBtn.disabled = false
           renderTiles()
           renderVideo()
+          // 引用在就地编辑里是只读的：PUT 不带 quoteId = 服务端保留原值（src/api.ts readQuoteIdField），
+          // 这里只把「还引用着一条」说出来，免得以为编辑一下就丢了。要换/取消引用去后台
+          var qv = d.weibo && d.weibo.quoteView
+          if (qv && !form.querySelector('[data-wb-edit-quote]')) {
+            var qtip = document.createElement('div')
+            qtip.className = 'wb-quote-strip-meta'
+            qtip.setAttribute('data-wb-edit-quote', '')
+            qtip.textContent = qv.gone
+              ? '引用 #' + qv.id + '（原微博已不可见，保存后仍保留引用）'
+              : '引用 #' + qv.id + '（保存后保留；要换或取消请到后台改）'
+            form.insertBefore(qtip, tiles)
+          }
           ta.focus()
         })
         .catch(function (err) {

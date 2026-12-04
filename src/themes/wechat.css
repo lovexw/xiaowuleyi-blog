@@ -391,6 +391,47 @@ a.wx-account:hover { opacity: 0.75; }
 }
 .wb-more-btn[aria-expanded="true"] { color: var(--wx-sub); }
 .wb-more-btn[aria-expanded="true"]::after { transform: rotate(-135deg); margin-top: 3px; }
+
+/* ---------- 引用（转发）块：整块是链接，内部不许再放链接/按钮 ---------- */
+.wb-quote {
+  display: block; margin-top: 10px; padding: 10px 12px;
+  background: #f8f4ea; border-left: 3px solid #d9c6a3; border-radius: var(--wx-radius);
+  text-decoration: none; color: var(--wx-text);
+  transition: background .15s ease, border-color .15s ease;
+}
+.wb-quote:hover { background: #f2ece0; border-left-color: var(--wx-accent); }
+.wb-quote-text {
+  font-size: 14.5px; line-height: 1.7; word-break: break-word;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden;
+}
+.wb-quote-imgs { display: flex; gap: 6px; margin-top: 8px; }
+.wb-quote-imgs img { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; display: block; background: #efe9df; }
+.wb-quote-more {
+  width: 56px; height: 56px; border-radius: 6px; background: #ece5d7; color: var(--wx-sub);
+  display: inline-flex; align-items: center; justify-content: center; font-size: 13px;
+}
+.wb-quote-meta { margin-top: 7px; font-size: 12.5px; color: var(--wx-sub); font-variant-numeric: tabular-nums; }
+/* 原微博已不可见：只留一行灰字，不给任何可以点的地方 */
+.wb-quote.is-gone { background: transparent; border-left-color: var(--wx-line); }
+.wb-quote.is-gone span { font-size: 13px; color: var(--wx-sub); }
+
+/* 发布框里的引用条（服务端预填 ?quote= / site.js 页内填充） */
+.wb-quote-strip {
+  display: flex; align-items: flex-start; gap: 10px; margin-top: 10px; padding: 9px 11px;
+  background: #f8f4ea; border: 1px solid var(--wx-line); border-radius: var(--wx-radius);
+}
+.wb-quote-strip[hidden] { display: none; }
+.wb-quote-strip-body { flex: 1; min-width: 0; }
+.wb-quote-strip-text {
+  font-size: 13px; line-height: 1.6; color: var(--wx-sub); word-break: break-word;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+}
+.wb-quote-strip-meta { margin-top: 3px; font-size: 12px; color: var(--wx-sub); }
+.wb-quote-strip-del {
+  flex: 0 0 auto; width: 24px; height: 24px; border: 0; border-radius: 50%;
+  background: transparent; color: var(--wx-sub); font-size: 16px; line-height: 1; cursor: pointer;
+}
+.wb-quote-strip-del:hover { background: #ece4d5; color: var(--wx-text); }
 .wb-imgs { margin-top: 12px; display: grid; gap: 6px; }
 .wb-imgs img {
   width: 100%; height: 100%; object-fit: cover;

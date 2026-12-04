@@ -10,6 +10,7 @@ import type {
   SearchSort,
   TagCount,
   WeiboItemView,
+  WeiboQuoteView,
 } from '../render'
 import type { PostSort } from '../db'
 import type { SettingsMap } from '../types'
@@ -96,6 +97,8 @@ export interface WeiboData {
   topic?: string
   /** 已发布微博的话题聚合（话题条数据），为空不渲染话题条 */
   topics?: { name: string; count: number }[]
+  /** 发布框预填的引用（?quote= 深链，见 pages.ts）：只在管理员登录时才有意义 */
+  quoted?: WeiboQuoteView | null
 }
 
 export interface LinksData {

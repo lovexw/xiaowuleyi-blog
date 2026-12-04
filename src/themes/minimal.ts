@@ -188,7 +188,7 @@ export function guestbook(d: GuestbookData): string {
 export function weibo(d: WeiboData): string {
   const s = d.settings
   const topicBar = weiboTopicBar(d.topics || [], d.topic)
-  const composer = d.adminName ? weiboComposer({ adminName: d.adminName }) : ''
+  const composer = d.adminName ? weiboComposer({ adminName: d.adminName, quoted: d.quoted }) : ''
   const cards = weiboCards({
     settings: s,
     items: d.items,

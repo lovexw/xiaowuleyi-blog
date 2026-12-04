@@ -1065,6 +1065,24 @@ export async function getWeiboById(db: D1Database, id: number): Promise<WeiboRow
   return db.prepare('SELECT * FROM weibo WHERE id = ? AND deleted_at IS NULL').bind(id).first<WeiboRow>()
 }
 
+/** 批量取被引用的微博（引用块用）：一次 IN 查询补齐整页，避免每条引用各查一次。
+ *  只回「公开可见」的行——回收站、草稿、站点可见窗口外一律不返回（调用方拿不到就渲染
+ *  「引用的微博已不可见」占位）：引用卡是被引用内容的第二条展示通路，口径必须与列表页一致，
+ *  否则删掉的/藏起来的正文能从这里被翻出来。afterTs 传列表页同一份 cutoff。 */
+export async function weiboQuoteMap(db: D1Database, ids: number[], afterTs = 0): Promise<Map<number, WeiboRow>> {
+  const uniq = [...new Set(ids.filter((n) => Number.isFinite(n) && n > 0))]
+  if (!uniq.length) return new Map()
+  const ph = uniq.map(() => '?').join(',')
+  const vis = afterTs > 0 ? 'AND COALESCE(published_at, created_at) >= ?' : ''
+  const { results } = await db
+    .prepare(`SELECT * FROM weibo WHERE id IN (${ph}) AND status = 'published' AND deleted_at IS NULL ${vis}`)
+    .bind(...uniq, ...(afterTs > 0 ? [afterTs] : []))
+    .all<WeiboRow>()
+  const m = new Map<number, WeiboRow>()
+  for (const r of results ?? []) m.set(r.id, r)
+  return m
+}
+
 /** 点赞公共件（posts 按 slug / weibo 按 id 两路共用，api.ts 两个公开点赞端点调用）：
  *  条件更新防负数，回读同口径只认已发布——草稿/不存在的统一返回 0（草稿历史点赞数不外泄）。
  *  afterTs = 页面口径的可见窗口 cutoff（0 = 不过滤）：窗口外内容点赞不出（谓词同时挂
@@ -1163,6 +1181,8 @@ const SCHEMA_COLUMNS: { table: string; column: string; ddl: string }[] = [
   // 微博阅读量（前端曝光埋点，src/api.ts /public/weibo/views）：微博页整页走边缘缓存，
   // 服务端 SSR 计数会把缓存命中全漏掉，只能由客户端上报后累加；老库缺列时补 0 起步
   { table: 'weibo', column: 'views', ddl: 'ALTER TABLE weibo ADD COLUMN views INTEGER NOT NULL DEFAULT 0' },
+  // 微博引用（src/render.ts weiboQuoteHtml）：老库缺列时补 0 起步，存量微博 = 都不引用
+  { table: 'weibo', column: 'quote_id', ddl: 'ALTER TABLE weibo ADD COLUMN quote_id INTEGER NOT NULL DEFAULT 0' },
   { table: 'weibo', column: 'topics', ddl: "ALTER TABLE weibo ADD COLUMN topics TEXT NOT NULL DEFAULT '[]'" },
   { table: 'weibo', column: 'pinned', ddl: 'ALTER TABLE weibo ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0' },
   // 微博视频（B19）：一列存单个视频的 JSON（url + 封面帧 + 宽高），空串 = 无视频；写侧解析 parseWeiboVideo / 读侧过滤 weiboVideoView

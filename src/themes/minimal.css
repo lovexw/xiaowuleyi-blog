@@ -314,6 +314,46 @@ img { max-width: 100%; height: auto; }
 }
 .wb-more-btn[aria-expanded="true"] { color: var(--mn-sub); }
 .wb-more-btn[aria-expanded="true"]::after { transform: rotate(-135deg); margin-top: 3px; }
+
+/* ---------- 引用（转发）块：整块是链接，内部不许再放链接/按钮 ---------- */
+.wb-quote {
+  display: block; margin-top: 12px; padding: 10px 12px;
+  border-left: 2px solid var(--mn-line); background: #fafafa;
+  text-decoration: none; color: var(--mn-ink);
+  transition: background .15s ease, border-color .15s ease;
+}
+.wb-quote:hover { background: #f4f4f4; border-left-color: var(--mn-ink); }
+.wb-quote-text {
+  font-size: 15px; line-height: 1.75; word-break: break-word;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden;
+}
+.wb-quote-imgs { display: flex; gap: 6px; margin-top: 8px; }
+.wb-quote-imgs img { width: 56px; height: 56px; object-fit: cover; display: block; background: #f2f2f2; }
+.wb-quote-more {
+  width: 56px; height: 56px; background: #f0f0f0; color: var(--mn-sub);
+  display: inline-flex; align-items: center; justify-content: center; font-size: 13px;
+}
+.wb-quote-meta { margin-top: 7px; font-size: 13px; color: var(--mn-sub); font-variant-numeric: tabular-nums; }
+.wb-quote.is-gone { background: transparent; border-left-color: var(--mn-line); }
+.wb-quote.is-gone span { font-size: 13px; color: var(--mn-sub); }
+
+/* 发布框里的引用条 */
+.wb-quote-strip {
+  display: flex; align-items: flex-start; gap: 10px; margin-top: 12px; padding: 9px 11px;
+  border: 1px solid var(--mn-line); background: #fafafa;
+}
+.wb-quote-strip[hidden] { display: none; }
+.wb-quote-strip-body { flex: 1; min-width: 0; }
+.wb-quote-strip-text {
+  font-size: 13.5px; line-height: 1.6; color: var(--mn-sub); word-break: break-word;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+}
+.wb-quote-strip-meta { margin-top: 3px; font-size: 12px; color: var(--mn-sub); }
+.wb-quote-strip-del {
+  flex: 0 0 auto; width: 24px; height: 24px; border: 0; background: transparent;
+  color: var(--mn-sub); font-size: 16px; line-height: 1; cursor: pointer;
+}
+.wb-quote-strip-del:hover { color: var(--mn-ink); }
 .wb-imgs { margin-top: 14px; display: grid; gap: 6px; }
 .wb-imgs img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: var(--mn-radius); }
 .wb-imgs-1 img { width: auto; height: auto; max-width: 100%; max-height: 420px; }

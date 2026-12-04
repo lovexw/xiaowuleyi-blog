@@ -728,6 +728,62 @@ export interface WeiboItemView {
   /** 阅读量（前端曝光埋点累加，每人每条一次，见 src/api.ts /public/weibo/views）。0 也照常显示 */
   views: number
   pinned?: boolean
+  /** 引用的原微博（见 weiboQuoteView）：null / 缺省 = 不引用；gone = 原文已不可见 */
+  quoted?: WeiboQuoteView | null
+  /** 引用目标 id（0 = 不引用）：列表摘要里判断「这是条转发」用（首页入口卡不展开引用内容） */
+  quoteId?: number
+}
+
+/** 引用块视图：被引用微博在引用卡里的最小投影。
+ *  gone = 原微博已进回收站 / 转草稿 / 落在可见窗口外——只留占位，不透露它曾经有什么内容。 */
+export interface WeiboQuoteView {
+  id: number
+  /** 纯文本摘要（换行已折叠、超长截断）：整块是链接，内部不能再套 <a>，所以话题/外链在这里不出链接 */
+  text: string
+  /** 最多 3 张缩略图（第 4 张起只留「+N」角标） */
+  images: string[]
+  imageTotal: number
+  created_at: number
+  gone?: boolean
+}
+
+/** 引用摘要长度：引用块本来就是个「预览」，太长会把时间线撑成文章列表 */
+const QUOTE_TEXT_MAX = 140
+
+/** 行 → 引用视图（pages.ts 各组装点共用；与 weiboItemView 同款收口思路） */
+export function weiboQuoteView(w: WeiboRow): WeiboQuoteView {
+  const plain = (w.content || '').replace(/\s+/g, ' ').trim()
+  const pics = weiboImageList(w)
+  // 纯视频微博没有配图：拿封面帧当唯一的缩略图（否则引用块只剩一行「（视频）」加空白）
+  const poster = pics.length ? '' : weiboVideoView(w)?.poster || ''
+  const images = poster ? [poster] : pics
+  // 无文字的纯媒体微博给一句说明，免得引用块看起来是空的（正文为空却不给话，读者会以为坏了）
+  const text = plain || (poster ? '（视频）' : '')
+  return {
+    id: w.id,
+    text: text.length > QUOTE_TEXT_MAX ? text.slice(0, QUOTE_TEXT_MAX) + '…' : text,
+    images: images.slice(0, 3),
+    imageTotal: images.length,
+    created_at: w.published_at ?? w.created_at,
+  }
+}
+
+/** 引用块：卡片里内嵌的「原微博」预览（整块指向原微博锚点，所以内部不放链接与按钮） */
+export function weiboQuoteHtml(q: WeiboQuoteView): string {
+  if (q.gone) {
+    return `<div class="wb-quote is-gone"><span>引用的微博已不可见</span></div>`
+  }
+  const text = q.text ? `<div class="wb-quote-text">${esc(q.text)}</div>` : ''
+  const more = q.imageTotal > q.images.length ? `<span class="wb-quote-more">+${q.imageTotal - q.images.length}</span>` : ''
+  const imgs = q.images.length
+    ? `<div class="wb-quote-imgs">${q.images
+        .map((u) => `<img src="${esc(variantUrl(u, 192))}" loading="lazy" alt="">`)
+        .join('')}${more}</div>`
+    : ''
+  return `<a class="wb-quote" href="/weibo?wb=${q.id}#wb-${q.id}" aria-label="引用的微博">
+  ${text}${imgs}
+  <div class="wb-quote-meta">引用 · ${esc(weiboTime(q.created_at))}</div>
+</a>`
 }
 
 /**
@@ -735,7 +791,7 @@ export interface WeiboItemView {
  * `commentCount` 由调用方查 weiboCommentCountMap 后传入（批量取数的时机各不相同：微博页 / 首页流 /
  * 搜索结果各有各的批量点，塞进来反而要多查一次）。图片/视频/时间三个派生口径也一并收口在此。
  */
-export function weiboItemView(w: WeiboRow, commentCount = 0): WeiboItemView {
+export function weiboItemView(w: WeiboRow, commentCount = 0, quoted: WeiboQuoteView | null = null): WeiboItemView {
   return {
     id: w.id,
     content: w.content,
@@ -746,6 +802,8 @@ export function weiboItemView(w: WeiboRow, commentCount = 0): WeiboItemView {
     commentCount,
     views: w.views,
     pinned: !!w.pinned,
+    quoted: quoted,
+    quoteId: w.quote_id || 0,
   }
 }
 
@@ -894,7 +952,16 @@ export function weiboCardFoot(w: WeiboItemView, isAdmin?: boolean): string {
   <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 14V3.5m0 0L8.5 7m3.5-3.5L15.5 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M7.5 10.5H7a3 3 0 0 0-3 3V18a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-4.5a3 3 0 0 0-3-3h-.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
   <b>分享</b>
 </button>`
-  return `<footer class="wb-foot">${views}${like}${cmt}${share}${isAdmin ? weiboAdminBar(w) : ''}</footer>`
+  // 引用：只有能发微博的人才看得到（本站 = 登录管理员）。是个链接而不是按钮——没有发布框的
+  // 页面（首页流、搜索页）直接带着 ?quote= 跳去 /weibo，发布框由服务端预填（见 weiboComposer）；
+  // /weibo 页由 site.js 拦下 onclick 就地填，不刷新页面也不丢草稿
+  const quote = isAdmin
+    ? `<a class="wb-action wb-quote-act" href="/weibo?quote=${w.id}#wb-composer" data-wb-quote="${w.id}" aria-label="引用这条微博">
+  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M9.5 14 4.5 9l5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 9h9a6 6 0 0 1 6 6v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  <b>引用</b>
+</a>`
+    : ''
+  return `<footer class="wb-foot">${views}${like}${cmt}${quote}${share}${isAdmin ? weiboAdminBar(w) : ''}</footer>`
 }
 
 /** 管理员登录时的发言身份行（文章/微博评论表单共用，免填昵称） */
@@ -972,6 +1039,7 @@ export function weiboCards(o: {
     ${w.pinned ? `<span class="wb-pin">置顶</span>` : ''}
   </header>
   ${w.content ? weiboTextBlock(w) : ''}
+  ${w.quoted ? weiboQuoteHtml(w.quoted) : ''}
   ${w.video ? weiboVideoHtml(w.video) : ''}
   ${weiboImageGrid(w.images)}
   ${foot}
@@ -1002,7 +1070,9 @@ export function weiboHomeEntry(o: { items: WeiboItemView[]; total: number;  }): 
         ? excerpt(text, 64)
         : w.video
           ? '发了一段视频'
-          : `发了 ${w.images.length} 张图`
+          : w.quoteId
+            ? '引用了一条微博'
+            : `发了 ${w.images.length} 张图`
       const thumbUrl = w.images[0] || (w.video ? w.video.poster : '')
       const thumb = thumbUrl
         ? `<span class="wb-home-thumb"><img src="${esc(variantUrl(thumbUrl, 192))}" loading="lazy" decoding="async" alt=""></span>`
@@ -1194,10 +1264,22 @@ export function onThisDayCard(items: OnThisDayItemView[] | null | undefined): st
  *  按钮顺序是契约：site.js 用 `querySelector('.wb-composer-add')` 取唯一的媒体按钮（管计数与上传进度），
  *  它必须排在 JS 后插的表情按钮之前；媒体入口只有这一个（图片与视频同一个选择器，视频另走视频通道），
  *  视频预览容器 `.wb-composer-video` 由 site.js 填充。tests/weibo-admin.test.ts 有守卫。 */
-export function weiboComposer(o: { adminName: string;  }): string {
-  return `<form class="wb-composer" data-wb-composer>
+export function weiboComposer(o: { adminName: string; quoted?: WeiboQuoteView | null }): string {
+  // 引用条：没引用时也在场（hidden），由 site.js 在页内点「引用」时就地填——省一次整页刷新，
+  // 也不会把已经打了一半的草稿弄丢。?quote= 深链（别的页面点引用过来）由服务端直接填好。
+  const q = o.quoted ?? null
+  const strip = `<div class="wb-quote-strip" data-quote-strip${q ? '' : ' hidden'}>
+    <input type="hidden" name="quote_id" data-quote-id value="${q ? q.id : ''}">
+    <div class="wb-quote-strip-body">
+      <div class="wb-quote-strip-text" data-quote-text>${q ? esc(q.text) : ''}</div>
+      <div class="wb-quote-strip-meta" data-quote-meta>${q ? esc('引用 · ' + weiboTime(q.created_at)) : ''}</div>
+    </div>
+    <button class="wb-quote-strip-del" type="button" data-quote-del aria-label="取消引用">×</button>
+  </div>`
+  return `<form class="wb-composer" data-wb-composer id="wb-composer">
   <p class="wb-composer-as">以作者 <b>${esc(o.adminName)}</b> 的身份发布</p>
   <textarea class="wb-composer-textarea" name="content" maxlength="5000" rows="3" placeholder="有什么新鲜事？写 #话题 即可归类"></textarea>
+  ${strip}
   <div class="wb-composer-tiles" hidden></div>
   <div class="wb-composer-video" hidden></div>
   <div class="wb-composer-foot">

@@ -17,6 +17,7 @@ import {
   listFriendLinks,
   listGuestbookComments,
   listOnThisDay,
+  getWeiboById,
   listPages,
   listPosts,
   listPublishedTagsCached,
@@ -27,6 +28,7 @@ import {
   postCommentCountMap,
   relatedPosts,
   weiboCommentCountMap,
+  weiboQuoteMap,
   type PostSort,
 } from './db'
 import { searchPages, searchPosts, searchWeibo } from './fts'
@@ -52,17 +54,19 @@ import {
   toHomePost,
   stripCoverDuplicate,
   weiboItemView,
+  weiboQuoteView,
 
   type CategoryLink,
   type NavPage,
   type SearchSort,
   type WeiboItemView,
+  type WeiboQuoteView,
 } from './render'
 import { extractOgImage, sanitizeHtml } from './sanitize'
 import { canEverUnlock, canRead, gateFormHtml, GATE_COOKIE, GATE_CSS, gateHashesOf, normalizeAccess, protectedDescription } from './protect'
 import { renderPostContentHtml } from './hooks'
 import { getTheme } from './themes/registry'
-import type { Env, PostRow, SessionUser, SettingsMap } from './types'
+import type { Env, PostRow, SessionUser, SettingsMap, WeiboRow } from './types'
 import { packMatrix, qrMatrix } from './qrcode'
 import { clampInt, esc, excerpt, siteVisibleCutoff, weiboVisibleCutoff } from './utils'
 import { analyticsOrigin, breadcrumbJsonLd, contentSignalValue, isSpeculativeRequest, readAiPolicy } from './seo'
@@ -202,6 +206,22 @@ function themePageHtml(theme: ReturnType<typeof getTheme>, d: Parameters<typeof 
   <div class="rich">${d.contentHtml}</div>
   <p style="margin-top:32px;"><a href="/">← 返回首页</a></p>
 </div>`
+}
+
+/** 引用块批量补齐（首页微博流 / 搜索结果 / 微博页三处共用）：整页只查一次 weiboQuoteMap，
+ *  而不是每条引用各查一次。拿不到可见行（回收站 / 草稿 / 窗口外）就回 gone 占位——
+ *  引用卡是被引用内容的第二条展示通路，可见性口径必须与列表页完全一致。 */
+async function quoteLookup(db: D1Database, rows: WeiboRow[], afterTs: number) {
+  const map = await weiboQuoteMap(
+    db,
+    rows.map((w) => w.quote_id),
+    afterTs
+  )
+  return (row: WeiboRow): WeiboQuoteView | null => {
+    if (!row.quote_id) return null
+    const hit = map.get(row.quote_id)
+    return hit ? weiboQuoteView(hit) : { id: row.quote_id, text: '', images: [], imageTotal: 0, created_at: 0, gone: true }
+  }
 }
 
 export async function renderHome(c: C): Promise<Response> {
@@ -358,8 +378,9 @@ async function renderList(
       c.env.DB,
       wbFeedRaw.items.map((w) => w.id)
     )
+    const quoted = await quoteLookup(c.env.DB, wbFeedRaw.items, weiboCutoff)
     weiboFeed = {
-      items: wbFeedRaw.items.map((w) => weiboItemView(w, cmt.get(w.id) || 0)),
+      items: wbFeedRaw.items.map((w) => weiboItemView(w, cmt.get(w.id) || 0, quoted(w))),
       total: wbFeedRaw.total,
       allowComments: settings.allowComments === '1',
       adminName: feedUser ? (feedUser.display_name || feedUser.username || '').slice(0, 24) : undefined,
@@ -373,8 +394,9 @@ async function renderList(
       c.env.DB,
       wbSearch.items.map((w) => w.id)
     )
+    const quoted = await quoteLookup(c.env.DB, wbSearch.items, weiboCutoff)
     searchWeiboView = {
-      items: wbSearch.items.map((w) => weiboItemView(w, cmt.get(w.id) || 0)),
+      items: wbSearch.items.map((w) => weiboItemView(w, cmt.get(w.id) || 0, quoted(w))),
       total: wbSearch.total,
     }
   }
@@ -1015,7 +1037,20 @@ export async function renderWeibo(c: C, asHome = false): Promise<Response> {
     c.env.DB,
     r.items.map((w) => w.id)
   )
-  const items: WeiboItemView[] = r.items.map((w) => weiboItemView(w, cmtCounts.get(w.id) || 0))
+  const quoted = await quoteLookup(c.env.DB, r.items, rangeAfterTs)
+  const items: WeiboItemView[] = r.items.map((w) => weiboItemView(w, cmtCounts.get(w.id) || 0, quoted(w)))
+  // ?quote=<id>：从别的页面点「引用」过来时，发布框要预填引用条（服务端填，无 JS 也成立）。
+  // 目标必须现在可读（已发布 + 窗口内），否则静默丢弃——不给「引用一条看不见的微博」留口子
+  let composerQuote: WeiboQuoteView | null = null
+  const quoteParam = (url.searchParams.get('quote') || '').trim()
+  if (user && /^\d{1,12}$/.test(quoteParam) && Number(quoteParam) > 0) {
+    const target = await getWeiboById(c.env.DB, Number(quoteParam))
+    const visible =
+      target &&
+      target.status === 'published' &&
+      (!rangeAfterTs || (target.published_at ?? target.created_at) >= rangeAfterTs)
+    if (visible) composerQuote = weiboQuoteView(target)
+  }
   const html = theme.weibo({
     settings,
     categories,
@@ -1030,6 +1065,7 @@ export async function renderWeibo(c: C, asHome = false): Promise<Response> {
     adminName: user ? (user.display_name || user.username || '').slice(0, 24) : undefined,
     topic: topic || undefined,
     topics,
+    quoted: composerQuote,
   })
   c.header('Cache-Control', 'no-cache')
   // 微博分页 / 话题筛选页 canonical 自指当前规范化 URL；?wb= 是深链定位参数，

@@ -56,6 +56,8 @@ export interface WeiboRow {
   likes: number
   /** 阅读量（前端曝光埋点累加，每人每条一次）：src/api.ts /public/weibo/views） */
   views: number
+  /** 引用的微博 id（0 = 不引用）。只存一层：引用块里不再展开它的引用，防引用链滚雪球 */
+  quote_id: number
   published_at: number | null
   created_at: number
   updated_at: number

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { friendLinkCards, fmtWeiboViews, weiboCards, weiboComposer, weiboHomeEntry, weiboItemView, weiboVideoHtml, type WeiboItemView } from '../src/render.ts'
+import { friendLinkCards, fmtWeiboViews, weiboCards, weiboComposer, weiboHomeEntry, weiboItemView, weiboQuoteHtml, weiboQuoteView, weiboVideoHtml, type WeiboItemView } from '../src/render.ts'
 import { DEFAULT_SETTINGS, parseWeiboVideo, weiboImageList, weiboVideoView } from '../src/db.ts'
 import { MAX_UPLOAD_BYTES } from '../src/store.ts'
 import { esc } from '../src/utils.ts'
@@ -338,6 +338,91 @@ test('长文折叠：无正文的纯媒体微博不渲染折叠容器', () => {
   const html = weiboCards({ ...base, items: [{ ...item, content: '', images: ['/images/u/a.jpg'] }] })
   assert.doesNotMatch(html, /data-wb-text/)
   assert.doesNotMatch(html, /data-wb-more/)
+})
+
+// ── 微博引用（转发）──
+const quotedRow = {
+  id: 900,
+  content: '被引用的旧微博：\n第二行写点长的内容，验证换行会被折叠成空格。',
+  images: '["/images/u/a.jpg","/images/u/b.jpg","/images/u/c.jpg","/images/u/d.jpg"]',
+  video: '',
+  topics: '[]',
+  status: 'published' as const,
+  pinned: 0,
+  likes: 0,
+  views: 0,
+  quote_id: 0,
+  published_at: 1759600000000,
+  created_at: 1759600000000,
+  updated_at: 1759600000000,
+  deleted_at: null,
+}
+
+test('引用视图：换行折成空格、图最多 3 张、总数单独记', () => {
+  const q = weiboQuoteView(quotedRow)
+  assert.equal(q.id, 900)
+  assert.ok(!q.text.includes('\n'), '摘要里不能留换行（引用块是单段预览）')
+  assert.equal(q.images.length, 3)
+  assert.equal(q.imageTotal, 4)
+  assert.equal(q.created_at, 1759600000000)
+})
+
+test('引用视图：超长正文截断到 140 字并加省略号', () => {
+  const q = weiboQuoteView({ ...quotedRow, content: '字'.repeat(300) })
+  assert.equal(q.text.length, 141)
+  assert.ok(q.text.endsWith('…'))
+})
+
+test('引用视图：纯视频微博用封面帧当缩略图，正文补「（视频）」', () => {
+  const q = weiboQuoteView({
+    ...quotedRow,
+    content: '',
+    images: '[]',
+    video: JSON.stringify({ url: '/images/u/v.mp4', poster: '/images/u/v.jpg', w: 1280, h: 720 }),
+  })
+  assert.equal(q.text, '（视频）')
+  assert.deepEqual(q.images, ['/images/u/v.jpg'])
+})
+
+test('引用块：整块是链接指向原微博锚点，内部不套 <a>（嵌套链接非法）', () => {
+  const html = weiboQuoteHtml(weiboQuoteView(quotedRow))
+  assert.match(html, /^<a class="wb-quote" href="\/weibo\?wb=900#wb-900"/)
+  assert.equal((html.match(/<a /g) || []).length, 1)
+  assert.match(html, /wb-quote-imgs[\s\S]*?wb-quote-more">\+1</)
+  assert.match(html, /wb-quote-meta/)
+})
+
+test('引用块：原微博不可见时只留占位，不透露内容', () => {
+  const html = weiboQuoteHtml({ id: 900, text: '', images: [], imageTotal: 0, created_at: 0, gone: true })
+  assert.match(html, /class="wb-quote is-gone"/)
+  assert.match(html, /引用的微博已不可见/)
+  assert.doesNotMatch(html, /href=/, '占位不能是链接（点进去也没有）')
+})
+
+test('卡片：引用块排在正文之后、配图之前', () => {
+  const html = weiboCards({
+    ...base,
+    items: [{ ...item, images: ['/images/u/x.jpg'], quoted: weiboQuoteView(quotedRow) }],
+  })
+  assert.match(html, /wb-text-42"[\s\S]*?wb-quote[\s\S]*?wb-imgs/)
+})
+
+test('引用按钮：只有管理员渲染，访客 HTML 里不存在', () => {
+  assert.doesNotMatch(weiboCards(base), /data-wb-quote=/)
+  const adminHtml = weiboCards({ ...base, adminName: '站长' })
+  assert.match(adminHtml, /data-wb-quote="42"/)
+  assert.match(adminHtml, /href="\/weibo\?quote=42#wb-composer"/)
+})
+
+test('发布框：引用条默认隐藏，带引用时预填 id 与摘要', () => {
+  const empty = weiboComposer({ adminName: '站长' })
+  assert.match(empty, /data-quote-strip hidden/)
+  assert.match(empty, /data-quote-id value=""/)
+  const filled = weiboComposer({ adminName: '站长', quoted: weiboQuoteView(quotedRow) })
+  assert.match(filled, /data-quote-strip>/)
+  assert.match(filled, /data-quote-id value="900"/)
+  assert.match(filled, /引用 · /)
+  assert.match(filled, /被引用的旧微博/)
 })
 
 test('weiboItemView：行 → 视图统一收口，拷全 views / 图片 / 视频 / 评论数', () => {

@@ -103,7 +103,7 @@ import {
   listBufferChannels,
   listServerPlugins,
 } from './hooks'
-import { SITE_MODE_VALUES, siteBase, toHomePost, type SiteMode } from './render'
+import { SITE_MODE_VALUES, siteBase, toHomePost, weiboQuoteView, type SiteMode, type WeiboQuoteView } from './render'
 import { suggestSearch } from './fts'
 import { sanitizeHtml } from './sanitize'
 import { cleanupUnreferenced, backfillHashes, mergeAllDuplicates, mergeDuplicate, runAudit } from './audit'
@@ -852,14 +852,29 @@ async function readWeiboPayload(c: { req: { json: () => Promise<unknown> } }) {
   const content = String(b.content ?? '').trim().slice(0, WEIBO_MAX_CHARS)
   const video = readWeiboVideoField(b)
   if (video === 'bad') return null
+  const quoteId = readQuoteIdField(b)
+  if (quoteId === 'bad') return null
   return {
     content,
     // 话题从正文 #话题（或成对 #话题#）自动提取，不接受客户端直传
     topics: extractWeiboTopics(content),
     images: parseWeiboImages(b.images),
     video,
+    quoteId,
     status: b.status === 'published' ? 'published' : 'draft',
   }
+}
+
+/** 引用字段：缺键 = undefined（保留原值）——前台卡片编辑、后台「下架/发布」这类老调用点只发
+ *  content+images+status，全量覆盖语义会把已有引用静默清掉；null / '' / 0 = 0（显式取消引用）；
+ *  其余必须是正整数 id，非法回 'bad'（端点整体 400，宁可不保存也不悄悄清引用）。 */
+function readQuoteIdField(b: Record<string, unknown>): number | undefined | 'bad' {
+  if (!('quoteId' in b)) return undefined
+  const v = b.quoteId
+  if (v === null || v === undefined || v === '' || v === 0 || v === '0') return 0
+  const n = typeof v === 'number' ? v : Number(String(v).trim())
+  if (!Number.isSafeInteger(n) || n <= 0) return 'bad'
+  return n
 }
 
 /** 微博视频字段（B19）：缺键 = undefined（保留原值）——前台卡片编辑与后台旧调用点只发
@@ -905,22 +920,39 @@ api.get('/admin/weibo/:id', async (c) => {
   if (!id) return jsonError('这条微博不存在', 404)
   const row = await getWeiboById(c.env.DB, id)
   if (!row) return jsonError('这条微博不存在', 404)
-  return c.json({ weibo: { ...row, imageList: weiboImageList(row), topicList: weiboTopicList(row), videoView: weiboVideoView(row) } })
+  // 引用预览（后台编辑态要显示「正在引用哪条」）：后台是自己的内容，草稿也照给；
+  // 原微博已进回收站则回 gone，前端显示「引用的微博已不可见」而不是空白
+  let quoteView: WeiboQuoteView | null = null
+  if (row.quote_id) {
+    const q = await getWeiboById(c.env.DB, row.quote_id)
+    quoteView = q ? weiboQuoteView(q) : { id: row.quote_id, text: '', images: [], imageTotal: 0, created_at: 0, gone: true }
+  }
+  return c.json({
+    weibo: { ...row, imageList: weiboImageList(row), topicList: weiboTopicList(row), videoView: weiboVideoView(row), quoteView },
+  })
 })
 
 api.post('/admin/weibo', async (c) => {
   const p = await readWeiboPayload(c)
   if (!p) return jsonError('请求格式错误')
-  if (!p.content && !p.images.length && !p.video) return jsonError('写点什么，或者配张图 / 加段视频吧')
+  const quoteId = p.quoteId ?? 0
+  // 纯转发（只引用不写字）是合法微博：内容校验把引用也算一种「有东西」
+  if (!p.content && !p.images.length && !p.video && !quoteId) return jsonError('写点什么，或者配张图 / 加段视频吧')
+  // 引用目标必须现在就可读：草稿/回收站的 id 不接受（否则等于给未公开内容开了条展示通路）
+  if (quoteId) {
+    const target = await getWeiboById(c.env.DB, quoteId)
+    if (!target || target.status !== 'published') return jsonError('要引用的微博不存在或还没发布')
+  }
   const now = Date.now()
   const res = await c.env.DB.prepare(
-    'INSERT INTO weibo (content, images, video, topics, status, published_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    'INSERT INTO weibo (content, images, video, topics, quote_id, status, published_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
   )
     .bind(
       p.content,
       JSON.stringify(p.images),
       p.video ? JSON.stringify(p.video) : '',
       JSON.stringify(p.topics),
+      quoteId,
       p.status,
       p.status === 'published' ? now : null,
       now,
@@ -946,16 +978,23 @@ api.put('/admin/weibo/:id', async (c) => {
   if (!existing) return jsonError('这条微博不存在', 404)
   const p = await readWeiboPayload(c)
   if (!p) return jsonError('请求格式错误')
-  if (!p.content && !p.images.length && !p.video) return jsonError('写点什么，或者配张图 / 加段视频吧')
+  // 引用：缺键保留原值（老调用点 / 前台卡片编辑不发这个键），显式给值才改
+  const quoteId = p.quoteId === undefined ? existing.quote_id : p.quoteId
+  if (!p.content && !p.images.length && !p.video && !quoteId) return jsonError('写点什么，或者配张图 / 加段视频吧')
+  if (p.quoteId !== undefined && p.quoteId > 0) {
+    if (p.quoteId === id) return jsonError('不能引用自己')
+    const target = await getWeiboById(c.env.DB, p.quoteId)
+    if (!target || target.status !== 'published') return jsonError('要引用的微博不存在或还没发布')
+  }
   const publishedAt = p.status === 'published' ? (existing.published_at ?? Date.now()) : null
   // 转回草稿时自动取消置顶
   const pinned = p.status === 'published' ? existing.pinned : 0
   // video 缺键即保留（undefined）：老调用点不发这个键，不能把已有视频清掉
   const video = p.video === undefined ? existing.video : p.video ? JSON.stringify(p.video) : ''
   await c.env.DB.prepare(
-    'UPDATE weibo SET content = ?, images = ?, video = ?, topics = ?, status = ?, pinned = ?, published_at = ?, updated_at = ? WHERE id = ?'
+    'UPDATE weibo SET content = ?, images = ?, video = ?, topics = ?, quote_id = ?, status = ?, pinned = ?, published_at = ?, updated_at = ? WHERE id = ?'
   )
-    .bind(p.content, JSON.stringify(p.images), video, JSON.stringify(p.topics), p.status, pinned, publishedAt, Date.now(), id)
+    .bind(p.content, JSON.stringify(p.images), video, JSON.stringify(p.topics), quoteId, p.status, pinned, publishedAt, Date.now(), id)
     .run()
   // 微博总数记账位：状态跃迁才增减（草稿→发布 +1，发布→草稿 -1），原状态不变不扰
   if (p.status === 'published' && existing.status !== 'published') await bumpWeiboCount(c.env.DB, 1)

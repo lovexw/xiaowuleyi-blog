@@ -1098,6 +1098,7 @@ async function viewWeibo() {
         <div class="wb-row-meta">
           ${w.status === 'published' ? '<span class="chip chip-green">已发布</span>' : '<span class="chip chip-gray">草稿</span>'}
           ${w.pinned ? '<span class="chip chip-warn">置顶</span>' : ''}
+          ${w.quote_id ? `<span class="chip chip-gray">引用 #${w.quote_id}</span>` : ''}
           ${w.imageList.length ? `<span>${w.imageList.length} 图</span>` : ''}
           ${(w.topicList || []).length
             ? `<span class="wb-row-topics">${w.topicList.map((t) => `<a href="/weibo?topic=${encodeURIComponent(t)}" target="_blank">#${esc(t)}</a>`).join('')}</span>`
@@ -1129,6 +1130,10 @@ async function viewWeibo() {
     <div class="panel wb-composer">
       <textarea class="textarea wb-input" id="wb-content" maxlength="${WB_MAX_CHARS}" placeholder="有什么新鲜事？">${esc(wbEditing?.content || '')}</textarea>
       <div class="wb-hint">支持 ⌘/Ctrl+V 粘贴截图或视频、把文件拖进来，或点下方「加图」；正文里写 #话题 即可归类并高亮，如 #晚餐日记</div>
+      <div class="wb-quote-pick">
+        <input class="input" id="wb-quote-input" placeholder="引用：粘贴微博链接或 ID（留空表示不引用）" value="${wbEditing?.quote_id ? wbEditing.quote_id : ''}" autocomplete="off">
+        <span class="wb-quote-pick-tip" id="wb-quote-tip"></span>
+      </div>
       <div class="wb-imgs" id="wb-imgs"></div>
       <div class="wb-imgs" id="wb-video-box"></div>
       <div class="wb-composer-foot">
@@ -1307,6 +1312,7 @@ async function viewWeibo() {
   })
 
   async function saveWeibo(status) {
+    if (!(await resolveQuote())) return toast('引用填得不对，先改一下', true)
     const content = contentEl.value.trim()
     if (!content && !images.length && !wbVideo) return toast('写点什么，或者配张图 / 加段视频吧', true)
     // 二道防线：上传未完就点发布，微博会以缺媒体状态发出（文件还在闭包里推）
@@ -1316,11 +1322,11 @@ async function viewWeibo() {
     btns.forEach((b) => (b.disabled = true))
     try {
       if (wbEditing) {
-        await api(`/admin/weibo/${wbEditing.id}`, { method: 'PUT', body: { content, images, video: wbVideo, status: wbEditing.status } })
+        await api(`/admin/weibo/${wbEditing.id}`, { method: 'PUT', body: { content, images, video: wbVideo, status: wbEditing.status, quoteId: wbQuoteId } })
         wbEditing = null
         toast('已保存')
       } else {
-        await api('/admin/weibo', { method: 'POST', body: { content, images, video: wbVideo, status } })
+        await api('/admin/weibo', { method: 'POST', body: { content, images, video: wbVideo, status, quoteId: wbQuoteId } })
         toast(status === 'published' ? '已发布 🎉' : '草稿已保存')
       }
       navigate() // 操作后重渲染当前路由（经 navigate 守卫，用户已切页时不拽回）
@@ -1336,6 +1342,45 @@ async function viewWeibo() {
   renderVideo()
   if (wbEditing) window.scrollTo({ top: 0 })
   contentEl.addEventListener('input', () => (countEl.textContent = `${contentEl.value.length} / ${WB_MAX_CHARS}`))
+
+  // 引用（转发）：输入框接受微博链接或纯 ID（/weibo?wb=123、/weibo?quote=123、#wb-123、123 都认）。
+  // 校验必须走一次 GET——填错 ID 就让整条微博 400 不如就地提示，别等点发布才报错
+  let wbQuoteId = wbEditing?.quote_id || 0
+  const quoteInput = document.getElementById('wb-quote-input')
+  const quoteTip = document.getElementById('wb-quote-tip')
+  function parseQuoteInput(v) {
+    const s = String(v || '').trim()
+    if (!s) return 0
+    const m = s.match(/wb[=/](\d{1,12})/i) || s.match(/wb-(\d{1,12})/i) || s.match(/^(\d{1,12})$/)
+    return m ? Number(m[1]) : 0
+  }
+  async function resolveQuote() {
+    const raw = quoteInput ? quoteInput.value.trim() : ''
+    if (!raw) {
+      wbQuoteId = 0
+      if (quoteTip) quoteTip.textContent = ''
+      return true
+    }
+    const id = parseQuoteInput(raw)
+    if (!id) {
+      wbQuoteId = 0
+      if (quoteTip) quoteTip.textContent = '看不懂这个地址：填微博 ID 或 /weibo?wb=ID 的链接'
+      return false
+    }
+    try {
+      const r = await api(`/admin/weibo/${id}`)
+      const t = String(r.weibo.content || '').replace(/\s+/g, ' ').trim()
+      wbQuoteId = id
+      if (quoteTip) quoteTip.textContent = `将引用：${t ? t.slice(0, 40) + (t.length > 40 ? '…' : '') : '（无文字）'}`
+      return true
+    } catch {
+      wbQuoteId = 0
+      if (quoteTip) quoteTip.textContent = '找不到这条微博'
+      return false
+    }
+  }
+  quoteInput?.addEventListener('change', resolveQuote)
+  if (wbQuoteId) resolveQuote()
   addImgBtn.addEventListener('click', pickImages)
   document.getElementById('wb-save')?.addEventListener('click', () => saveWeibo(wbEditing?.status || 'draft'))
   document.getElementById('wb-publish')?.addEventListener('click', () => saveWeibo('published'))
@@ -1358,7 +1403,7 @@ async function viewWeibo() {
     const id = Number(row.dataset.id)
     const w = d.items.find((x) => String(x.id) === String(id))
     row.querySelector('[data-act=edit]').addEventListener('click', () => {
-      wbEditing = { id: w.id, content: w.content, images: [...w.imageList], video: w.videoView || null, status: w.status }
+      wbEditing = { id: w.id, content: w.content, images: [...w.imageList], video: w.videoView || null, status: w.status, quote_id: w.quote_id || 0 }
       navigate() // 操作后重渲染当前路由（经 navigate 守卫，用户已切页时不拽回）
     })
     row.querySelector('[data-act=pin]')?.addEventListener('click', async () => {
