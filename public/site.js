@@ -1902,6 +1902,10 @@
                 videoEl.remove()
                 videoEl = null
               }
+              // 正文/配图刚被就地改过：长文折叠要重新量一遍（改长了得补「显示全文」，
+              // 改短了得把按钮收掉，正文被清空时还得摘掉孤零零的折叠容器）。
+              // 折叠 IIFE 在文件更后面，靠事件解耦，别在这里直接引用它的闭包
+              document.dispatchEvent(new CustomEvent('xw:wb-card-sync', { detail: card }))
               leaveEdit()
             })
           })
@@ -3079,6 +3083,127 @@
   }
   var searchInputs = document.querySelectorAll('form[action="/search"] input[name="q"]')
   for (var si = 0; si < searchInputs.length; si++) initSearchBox(searchInputs[si])
+
+  /* ---------------- 微博长文折叠（超过 5 行折起来，点「显示全文」展开） ----------------
+   * 折叠本身是纯 CSS（主题里的 -webkit-line-clamp:5，SSR 就是折态，不会先全文闪一下再收）；
+   * 这里只干三件事：
+   *   1) 量出「到底有没有超过 5 行」再决定放不放按钮——服务端算不出渲染行数（同 200 字，宽屏 4 行、
+   *      窄屏 9 行），按字数猜阈值两头不讨好。测量取 scrollHeight 与 Range 高度的较大值：被 clamp
+   *      的元素在 Chrome 下 scrollHeight 就是全文高度（实测 760 vs 136），Range 兜住别的引擎。
+   *   2) 点击切换 is-open / 按钮文案 / aria-expanded。
+   *   3) 从 #wb-<id> 直接进来的（首页入口卡、分享卡链接）自动展开那一条：读者点「看这条」是冲着
+   *      这条内容来的，再让他自己点一次「显示全文」没道理。
+   * 无 JS 时按钮恒 hidden，靠布局里的 <noscript> 解除折叠（宁长不截断）。 */
+  ;(function () {
+    var texts = document.querySelectorAll('.wb-text[data-wb-text]')
+    if (!texts.length && !document.querySelector('.wb-card')) return
+
+    function moreOf(el) {
+      var n = el.nextElementSibling
+      return n && n.getAttribute && n.hasAttribute('data-wb-more-wrap') ? n : null
+    }
+    // 全文自然高度：clamp 只裁显示，scrollHeight / Range 仍按完整内容算
+    function naturalH(el) {
+      var h = el.scrollHeight
+      try {
+        var r = document.createRange()
+        r.selectNodeContents(el)
+        var rh = r.getBoundingClientRect().height
+        if (rh > h) h = rh
+      } catch (e) {
+        /* Range 不支持：只信 scrollHeight */
+      }
+      return h
+    }
+    function setOpen(el, more, open) {
+      if (open) el.classList.add('is-open')
+      else el.classList.remove('is-open')
+      var btn = more.querySelector('[data-wb-more]')
+      if (!btn) return
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false')
+      btn.textContent = open ? '收起' : '显示全文'
+      // 展开态要留着按钮（能收回去）；折叠态按是否真溢出决定
+      more.hidden = open ? false : naturalH(el) - el.clientHeight <= 2
+    }
+    // 卡片就地编辑会整块换掉 .wb-text 的 innerHTML（site.js 微博管理段）：改长了要有按钮、
+    // 改短了要收按钮、正文被清空要摘掉折叠容器——所以折叠结构必须能按需重建，不能只在首屏建一次
+    function ensureMore(el) {
+      var more = moreOf(el)
+      if (more) return more
+      var card = el.closest ? el.closest('.wb-card') : null
+      var id = el.id
+      if (!id) {
+        id = 'wb-text-' + ((card && card.id ? card.id : '').replace(/^wb-/, '') || Date.now())
+        el.id = id
+      }
+      more = document.createElement('div')
+      more.className = 'wb-more'
+      more.setAttribute('data-wb-more-wrap', '')
+      more.hidden = true
+      more.innerHTML =
+        '<button class="wb-more-btn" type="button" data-wb-more aria-expanded="false" aria-controls="' +
+        esc(id) +
+        '">显示全文</button>'
+      el.parentNode.insertBefore(more, el.nextSibling)
+      return more
+    }
+    function syncCard(card) {
+      if (!card) return
+      var el = card.querySelector('.wb-text')
+      var more = card.querySelector('[data-wb-more-wrap]')
+      // 正文被清空的纯媒体微博：折叠容器跟着走，别留一个空按钮
+      if (!el) {
+        if (more) more.remove()
+        return
+      }
+      el.setAttribute('data-wb-text', '')
+      setOpen(el, more || ensureMore(el), false)
+    }
+    function syncAll() {
+      var list = document.querySelectorAll('.wb-text[data-wb-text]')
+      for (var i = 0; i < list.length; i++) {
+        var more = moreOf(list[i])
+        if (more) setOpen(list[i], more, list[i].classList.contains('is-open'))
+      }
+    }
+    syncAll()
+
+    document.addEventListener('click', function (e) {
+      var t = e.target
+      var btn = t && t.closest ? t.closest('[data-wb-more]') : null
+      if (!btn) return
+      var more = btn.parentNode
+      var el = more && more.previousElementSibling
+      if (!el || !el.hasAttribute || !el.hasAttribute('data-wb-text')) return
+      setOpen(el, more, !el.classList.contains('is-open'))
+    })
+
+    // 微博就地编辑保存后由管理段派发（见「前台微博卡管理」段）
+    document.addEventListener('xw:wb-card-sync', function (e) {
+      syncCard(e.detail)
+    })
+
+    // 直接命中某条微博的链接：展开它（此时按钮对读者是「收起」）
+    function openById(id) {
+      if (!id) return
+      var el = document.getElementById('wb-text-' + id)
+      if (!el) return
+      var more = moreOf(el)
+      if (more && naturalH(el) - el.clientHeight > 2) setOpen(el, more, true)
+    }
+    var hash = /^#wb-(\d+)$/.exec(location.hash || '')
+    if (hash) openById(hash[1])
+    window.addEventListener('hashchange', function () {
+      var m = /^#wb-(\d+)$/.exec(location.hash || '')
+      if (m) openById(m[1])
+    })
+    // 宽度变了（手机横竖屏 / 窗口拉伸）：已展开的不动，折叠中的重新判断该不该给按钮
+    var rt = 0
+    window.addEventListener('resize', function () {
+      if (rt) clearTimeout(rt)
+      rt = setTimeout(syncAll, 200)
+    })
+  })()
 
   /* ---------------- 微博阅读量（曝光埋点，服务端见 src/api.ts /public/weibo/views） ----------------
    * 微博页整页走边缘缓存：服务端渲染时 +1 会把「缓存命中」全漏掉，回源那一次又给整页 15 条

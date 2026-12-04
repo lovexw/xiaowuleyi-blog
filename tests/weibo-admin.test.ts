@@ -316,6 +316,30 @@ test('阅读量：0 也照常渲染（底栏结构不随数字出现/消失）',
   assert.match(html, /wb-views[\s\S]*?<b>0<\/b>/)
 })
 
+// ── 微博长文折叠（超过 5 行折起来，site.js 按实际溢出放按钮）──
+test('长文折叠：正文挂 data-wb-text + 唯一 id，「显示全文」默认 hidden', () => {
+  const html = weiboCards(base)
+  assert.match(html, /<div class="wb-text" data-wb-text id="wb-text-42">/)
+  // 按钮必须默认藏起来：真实行数只有浏览器量得出来（同 200 字宽屏 4 行、窄屏 9 行），
+  // 服务端先放出来会在短文上挂一个点了没反应的按钮
+  assert.match(
+    html,
+    /<div class="wb-more" data-wb-more-wrap hidden><button class="wb-more-btn" type="button" data-wb-more aria-expanded="false" aria-controls="wb-text-42">显示全文<\/button><\/div>/,
+  )
+})
+
+test('长文折叠：折叠容器紧跟在正文后面（site.js 靠 nextElementSibling 找它）', () => {
+  const html = weiboCards({ ...base, items: [{ ...item, images: ['/images/u/a.jpg'] }] })
+  // 正文 → 折叠按钮 → 图片 → 底栏，顺序不能乱：按钮在正文下方、媒体上方
+  assert.match(html, /wb-text-42">[\s\S]*?<\/div>\s*<div class="wb-more"[\s\S]*?<\/div>\s*<div class="wb-imgs wb-imgs-1"/)
+})
+
+test('长文折叠：无正文的纯媒体微博不渲染折叠容器', () => {
+  const html = weiboCards({ ...base, items: [{ ...item, content: '', images: ['/images/u/a.jpg'] }] })
+  assert.doesNotMatch(html, /data-wb-text/)
+  assert.doesNotMatch(html, /data-wb-more/)
+})
+
 test('weiboItemView：行 → 视图统一收口，拷全 views / 图片 / 视频 / 评论数', () => {
   const row = {
     id: 7,

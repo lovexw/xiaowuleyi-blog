@@ -119,6 +119,7 @@ ${appearanceHeadStyle(o.settings)}
 ${customCssHeadStyle(o.settings)}
 ${grayscaleStyle(o.settings)}
 ${seoHeadHtml(o.settings)}
+<noscript><style>.wb-text[data-wb-text]{display:block;overflow:visible;-webkit-line-clamp:none;line-clamp:none}.wb-more{display:none}</style></noscript>
 </head>
 <body${o.preview ? ' data-preview="1"' : ''}>
 
@@ -935,6 +936,16 @@ export function weiboCommentPanel(
 </div>`
 }
 
+/** 微博正文块：长文默认折到 5 行（主题 CSS 的 -webkit-line-clamp），「显示全文」按钮先 hidden，
+ *  由 site.js 量完 scrollHeight 确认真有溢出才放出来。不按字数在服务端猜阈值：同样 200 字，
+ *  宽屏 4 行、窄屏 9 行，猜出来的阈值只会两头不讨好。无 JS 时按钮永不出现，靠布局里那段
+ *  <noscript> 样式把折叠解除（宁可长，不可截断后无路可走）。 */
+function weiboTextBlock(w: WeiboItemView): string {
+  const id = `wb-text-${w.id}`
+  return `<div class="wb-text" data-wb-text id="${id}">${weiboTextHtml(w.content)}</div>
+  <div class="wb-more" data-wb-more-wrap hidden><button class="wb-more-btn" type="button" data-wb-more aria-expanded="false" aria-controls="${id}">显示全文</button></div>`
+}
+
 export function weiboCards(o: {
   settings: SettingsMap
   items: WeiboItemView[]
@@ -960,7 +971,7 @@ export function weiboCards(o: {
     </div>
     ${w.pinned ? `<span class="wb-pin">置顶</span>` : ''}
   </header>
-  ${w.content ? `<div class="wb-text">${weiboTextHtml(w.content)}</div>` : ''}
+  ${w.content ? weiboTextBlock(w) : ''}
   ${w.video ? weiboVideoHtml(w.video) : ''}
   ${weiboImageGrid(w.images)}
   ${foot}

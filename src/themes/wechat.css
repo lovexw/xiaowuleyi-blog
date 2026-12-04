@@ -369,6 +369,28 @@ a.wx-account:hover { opacity: 0.75; }
   font-size: 15.5px; line-height: 1.75; color: var(--wx-text);
   white-space: pre-wrap; word-break: break-word;
 }
+/* 长文折叠（超过 5 行）：默认就折，不留「先全文闪一下再收起」的位移；
+   .is-open 是展开态。「显示全文」按钮由 site.js 量出真有溢出才放出来（SSR 先 hidden） */
+.wb-text[data-wb-text] {
+  display: -webkit-box; -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5; line-clamp: 5; overflow: hidden;
+}
+.wb-text[data-wb-text].is-open { display: block; -webkit-line-clamp: none; line-clamp: none; overflow: visible; }
+.wb-more { margin-top: 6px; }
+.wb-more-btn {
+  font: inherit; font-size: 13px; color: var(--wx-accent);
+  background: none; border: 0; padding: 2px 0; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.wb-more-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
+/* 小箭头：展开态翻转（不是图标字体，省一个请求） */
+.wb-more-btn::after {
+  content: ''; width: 6px; height: 6px; margin-top: -3px;
+  border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg);
+}
+.wb-more-btn[aria-expanded="true"] { color: var(--wx-sub); }
+.wb-more-btn[aria-expanded="true"]::after { transform: rotate(-135deg); margin-top: 3px; }
 .wb-imgs { margin-top: 12px; display: grid; gap: 6px; }
 .wb-imgs img {
   width: 100%; height: 100%; object-fit: cover;

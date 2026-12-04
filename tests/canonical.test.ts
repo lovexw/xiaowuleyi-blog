@@ -36,6 +36,8 @@ test('page()：noCanonical 优先于 canonicalPath', () => {
 })
 
 test('page()：css 为空时不输出 <style>（404 极简骨架），非空时输出不变', () => {
-  assert.ok(!page({ ...base, css: '' }).includes('<style>'))
+  // 布局里常驻一段 <noscript><style>（微博长文折叠的无 JS 兜底，与主题样式无关），比较前先剔掉
+  const withoutNoscript = (html: string) => html.replace(/<noscript>[\s\S]*?<\/noscript>/g, '')
+  assert.ok(!withoutNoscript(page({ ...base, css: '' })).includes('<style>'))
   assert.ok(page({ ...base, css: 'body{color:red}' }).includes('<style>body{color:red}</style>'))
 })
