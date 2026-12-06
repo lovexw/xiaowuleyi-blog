@@ -267,3 +267,29 @@ export async function sha256Hex(buf: ArrayBuffer): Promise<string> {
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
+
+/**
+ * 微博正文链接尾部标点（句读/引号/右括号）留在链接外，括号配对时保留（维基百科类 URL）。
+ * site.js 的 wbTextHtml 有一份同逻辑镜像（tests/outlink.test.ts 比对两边输出），改动要同步。
+ * 放在 utils 而非 render：linkmeta 抓链接卡时也要用同一份裁剪，两条通路取到的 URL 必须一致
+ */
+export function trimUrlTail(u: string): string {
+  let s = u
+  while (s.length > 1) {
+    const last = s[s.length - 1]
+    if (last === ')') {
+      const opens = (s.match(/\(/g) || []).length
+      if ((s.match(/\)/g) || []).length > opens) {
+        s = s.slice(0, -1)
+        continue
+      }
+      break
+    }
+    if (".,;:!?>'、。，；：！？）】」』》›»…·".includes(last)) {
+      s = s.slice(0, -1)
+      continue
+    }
+    break
+  }
+  return s
+}

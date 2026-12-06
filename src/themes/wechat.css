@@ -415,6 +415,29 @@ a.wx-account:hover { opacity: 0.75; }
 .wb-quote.is-gone { background: transparent; border-left-color: var(--wx-line); }
 .wb-quote.is-gone span { font-size: 13px; color: var(--wx-sub); }
 
+/* ---------- 微博链接卡：正文第一个外链的 OG 摘要（抓不到就不出卡，链接照旧是普通链接） ---------- */
+.wb-lc {
+  display: block; margin-top: 12px;
+  border: 1px solid var(--wx-line); border-radius: var(--wx-radius);
+  background: var(--wx-card); color: var(--wx-text); overflow: hidden;
+  transition: border-color .15s ease, background .15s ease;
+}
+.wb-lc:hover { border-color: #d8d0c2; background: #fff; }
+/* 外站图直接引用（不转存）：留个暖底色，图挂了也不至于露出白洞 */
+.wb-lc-media { display: block; background: #efe9df; }
+.wb-lc-media img { display: block; width: 100%; aspect-ratio: 1.91 / 1; object-fit: cover; }
+.wb-lc-body { display: block; padding: 10px 12px 12px; }
+.wb-lc.is-text .wb-lc-body { padding: 11px 12px; }
+.wb-lc-host { display: block; margin-bottom: 3px; font-size: 12px; line-height: 1.4; color: var(--wx-sub); }
+.wb-lc-title {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+  font-size: 15px; font-weight: 600; line-height: 1.45; word-break: break-word;
+}
+.wb-lc-desc {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+  margin-top: 5px; font-size: 13px; line-height: 1.55; color: var(--wx-sub); word-break: break-word;
+}
+
 /* 发布框里的引用条（服务端预填 ?quote= / site.js 页内填充） */
 .wb-quote-strip {
   display: flex; align-items: flex-start; gap: 10px; margin-top: 10px; padding: 9px 11px;

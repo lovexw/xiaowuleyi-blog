@@ -457,6 +457,24 @@ try {
 
   if (wbId) {
     const wbCookie = { headers: { Cookie: cookie } }
+    // 链接卡：正文第一个外链的 OG 摘要（写时抓、渲染零出网）。软断言——抓不到是合法结果
+    // （对方挡爬虫就退化成普通链接），只有「抓到了却没出卡」才算失败
+    const lcCreate = await raw('POST', '/api/admin/weibo', {
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ content: '冒烟链接卡临时微博 https://example.com', status: 'published' }),
+    })
+    const lcJson = await lcCreate.json().catch(() => null)
+    const lcId = lcJson && lcJson.weibo && lcJson.weibo.id
+    const lcLink = lcJson && lcJson.weibo ? String(lcJson.weibo.link || '') : ''
+    let lcOk = lcCreate.status === 200 && typeof lcLink === 'string'
+    if (lcOk && lcLink.includes('"title"')) {
+      const lcPage = await raw('GET', `/weibo?wb=${lcId}&_smoke=lc${Date.now()}`, wbCookie)
+      const lcHtml = await lcPage.text()
+      lcOk = lcPage.status === 200 && lcHtml.includes('wb-lc')
+    }
+    results.push(['微博链接卡：首个外链抓到摘要后渲染成卡', lcOk])
+    console.log(`  ${lcOk ? '✓' : '✗'} 微博链接卡：首个外链抓到摘要后渲染成卡（link=${lcLink ? '有摘要' : '无/抓不到'}）`)
+    if (lcId) await raw('DELETE', `/api/admin/weibo/${lcId}`, wbCookie)
     // 单条取原稿：前台「编辑」的数据源（正文必须是未转义原文）
     await check('GET', `/api/admin/weibo/${wbId}`, 200, '冒烟管理链路临时微博', wbCookie)
     // 置顶 → 深链页渲染置顶卡 → 取消置顶

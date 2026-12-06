@@ -15,6 +15,7 @@ import { Hono } from 'hono'
 import { randomToken, rateLimit, safeEqual } from './auth'
 import { bumpWeiboCount, getSettings, getWeiboById, saveSettings, WEIBO_MAX_CHARS, WEIBO_MAX_IMAGES } from './db'
 import { fireWeiboPublished } from './hooks'
+import { fetchWeiboLinkJson } from './linkmeta'
 import { siteBase } from './render'
 import { imageExtOf, MAX_UPLOAD_BYTES, saveUpload, sniffImageExt } from './store'
 import type { Env, SessionUser, SettingsMap, WeiboRow } from './types'
@@ -81,9 +82,12 @@ async function sleep(ms: number) {
 /** 开放 API / TG 机器人 / MCP（src/mcp.ts）三路共用的微博落库 */
 export async function insertWeibo(db: D1Database, content: string, images: string[], status: 'published' | 'draft'): Promise<WeiboRow> {
   const now = Date.now()
+  // 链接卡：正文第一个外链的 OG 摘要（与后台发布器同一套抓取，见 src/linkmeta.ts）。
+  // 放在这里而不是各调用点，是因为 TG 机器人 / 开放 API / 后台三条路都汇到这一个落库函数
+  const link = await fetchWeiboLinkJson({ content, status })
   const res = await db
-    .prepare('INSERT INTO weibo (content, images, topics, status, published_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .bind(content, JSON.stringify(images), JSON.stringify(extractWeiboTopics(content)), status, status === 'published' ? now : null, now, now)
+    .prepare('INSERT INTO weibo (content, images, topics, link, status, published_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(content, JSON.stringify(images), JSON.stringify(extractWeiboTopics(content)), link, status, status === 'published' ? now : null, now, now)
     .run()
   // 微博总数记账位（settings.wbPubCount）：listWeibo 分页 COUNT 的读放大治理，见 db.ts
   if (status === 'published') await bumpWeiboCount(db, 1)

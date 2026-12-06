@@ -110,6 +110,7 @@ CREATE TABLE IF NOT EXISTS weibo (
   likes        INTEGER NOT NULL DEFAULT 0,
   views        INTEGER NOT NULL DEFAULT 0,          -- 阅读量：前端曝光埋点累加（每条每浏览器一次，src/api.ts /public/weibo/views）
   quote_id     INTEGER NOT NULL DEFAULT 0,          -- 引用：被引用微博的 id（0 = 不引用）；只存一层，不做引用链
+  link         TEXT    NOT NULL DEFAULT '',         -- 链接卡：正文第一个外链的 OG 摘要 JSON（src/api.ts resolveWeiboLink），空串 = 无卡
   published_at INTEGER,
   created_at   INTEGER NOT NULL,
   updated_at   INTEGER NOT NULL,

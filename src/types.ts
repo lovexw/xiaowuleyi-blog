@@ -58,6 +58,9 @@ export interface WeiboRow {
   views: number
   /** 引用的微博 id（0 = 不引用）。只存一层：引用块里不再展开它的引用，防引用链滚雪球 */
   quote_id: number
+  /** 链接卡（正文第一个外链的 OG 摘要）：JSON 串 {url,title,description,image,siteName}，
+   *  空串 = 没有卡片（无链接 / 抓不到）。写入在 src/api.ts resolveWeiboLink，解析在 render.ts weiboLinkView */
+  link: string
   published_at: number | null
   created_at: number
   updated_at: number

@@ -1129,7 +1129,7 @@ async function viewWeibo() {
     </div>
     <div class="panel wb-composer">
       <textarea class="textarea wb-input" id="wb-content" maxlength="${WB_MAX_CHARS}" placeholder="有什么新鲜事？">${esc(wbEditing?.content || '')}</textarea>
-      <div class="wb-hint">支持 ⌘/Ctrl+V 粘贴截图或视频、把文件拖进来，或点下方「加图」；正文里写 #话题 即可归类并高亮，如 #晚餐日记</div>
+      <div class="wb-hint">支持 ⌘/Ctrl+V 粘贴截图或视频、把文件拖进来，或点下方「加图」；正文里写 #话题 即可归类并高亮，如 #晚餐日记；正文里贴的网页链接会自动抓成卡片（只取第一个，抓不到就还是普通链接）</div>
       <div class="wb-quote-pick">
         <input class="input" id="wb-quote-input" placeholder="引用：粘贴微博链接或 ID（留空表示不引用）" value="${wbEditing?.quote_id ? wbEditing.quote_id : ''}" autocomplete="off">
         <span class="wb-quote-pick-tip" id="wb-quote-tip"></span>

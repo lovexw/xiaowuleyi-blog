@@ -12,6 +12,7 @@
  */
 
 import { fetchPublicResource } from './fetchsafe'
+import { trimUrlTail } from './utils'
 
 export interface LinkMeta {
   title: string
@@ -61,13 +62,18 @@ function titleTag(html: string): string {
   return decodeEntities((m?.[1] ?? '').replace(/<[^>]+>/g, '')).trim()
 }
 
-/** 抓取页面并解析链接卡元数据；任何异常都返回空对象（卡片退化，不阻塞插入） */
-export async function fetchLinkMeta(rawUrl: string): Promise<Partial<LinkMeta>> {
+/** 抓取页面并解析链接卡元数据；任何异常都返回空对象（卡片退化，不阻塞插入）。
+ *  opts 供「在写请求里顺带抓一次」的调用点收紧预算（微博发布 5 秒，见下方
+ *  WEIBO_LINK_TIMEOUT_MS；编辑器手动插入卡走默认 8 秒——那边用户在等预览，慢一点没关系） */
+export async function fetchLinkMeta(
+  rawUrl: string,
+  opts?: { timeoutMs?: number; maxBytes?: number }
+): Promise<Partial<LinkMeta>> {
   let html = ''
   try {
     const r = await fetchPublicResource(rawUrl, {
-      maxBytes: MAX_PAGE_BYTES,
-      timeoutMs: FETCH_TIMEOUT_MS,
+      maxBytes: opts?.maxBytes ?? MAX_PAGE_BYTES,
+      timeoutMs: opts?.timeoutMs ?? FETCH_TIMEOUT_MS,
       headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8' },
     })
     if (!r) return {}
@@ -83,6 +89,76 @@ export async function fetchLinkMeta(rawUrl: string): Promise<Partial<LinkMeta>> 
   const image = metaContent(html, 'og:image') || metaContent(html, 'twitter:image')
   const siteName = metaContent(html, 'og:site_name')
   return { title, description, image, siteName }
+}
+
+/* ---------------- 微博链接卡（Twitter 式 unfurl：正文第一个外链 → 存一份 OG 摘要） ---------------- */
+
+/** 微博正文里的第一个 http(s) 链接：与 render.ts WEIBO_TEXT_RE 的 URL 分支同口径——
+ *  不吞 CJK 与全角标点、尾部句读剔除。两条通路（正文超链 / 链接卡）取到的必须是同一个 URL，
+ *  否则会出现「卡片指向 A、文字链指向 B」 */
+export function firstWeiboUrl(content: string): string {
+  const m = /https?:\/\/[^\s<>"'\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/.exec(content || '')
+  return m ? trimUrlTail(m[0]) : ''
+}
+
+/** 写请求里顺带抓一次的预算：比编辑器手动插卡的 8 秒短（发布/保存不该为一张装饰卡卡住），
+ *  但 3 秒太紧——实测自己的站偶发 3 秒外，取 5 秒：慢一点也能出卡，抓不到就等下次改正文重试 */
+export const WEIBO_LINK_TIMEOUT_MS = 5_000
+const WEIBO_LINK_MAX_BYTES = 512 * 1024
+
+/** URL 规范化后比对（同一地址的写法差异不该触发重抓） */
+function sameUrl(a: string, b: string): boolean {
+  try {
+    return new URL(a).href === new URL(b).href
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 正文第一个外链 → 存库用的链接卡 JSON（'' = 没有卡）。
+ *
+ * 为什么在写的时候抓、渲染时零出网：微博列表整页走边缘缓存，渲染期抓外站会把每条微博
+ * 都变成一次出网，既拖慢回源也毁掉命中率；OG 元数据本来就是发布那一刻的快照。
+ *
+ * 沿用规则：正文逐字未变且上次也存过同一条链接 → 直接复用（编辑配图 / 上下架不必再等
+ * 一次出网）；正文一改就重抓——这同时是「上次没抓到，改一下重试」的路径。草稿不抓
+ * （草稿不上前台），转发布时才抓。抓不到存 {url} 占位：渲染层见摘要全空就只留普通链接。
+ *
+ * 三路发布（后台 / 前台发布框 / TG 机器人·开放 API，见 src/external.ts insertWeibo）
+ * 都走这里，否则从 TG 发的带链接微博会没有卡片。
+ */
+export async function fetchWeiboLinkJson(o: {
+  content: string
+  prevContent?: string
+  prevLink?: string
+  status: string
+}): Promise<string> {
+  const url = firstWeiboUrl(o.content)
+  if (!url) return ''
+  let href: string
+  try {
+    href = new URL(url).href
+  } catch {
+    return ''
+  }
+  // 正文没动且上次存过同一条：沿用（含「抓过但没抓到」的 {url} 占位，不让它每次保存都重试）
+  if (o.prevLink && o.prevContent === o.content) {
+    try {
+      const prev = JSON.parse(o.prevLink) as { url?: unknown }
+      if (typeof prev?.url === 'string' && sameUrl(prev.url, href)) return o.prevLink
+    } catch {
+      /* 坏数据当没有上次结果，下面重抓 */
+    }
+  }
+  if (o.status !== 'published') return ''
+  const meta = await fetchLinkMeta(href, { timeoutMs: WEIBO_LINK_TIMEOUT_MS, maxBytes: WEIBO_LINK_MAX_BYTES })
+  const title = (meta.title || '').trim().slice(0, 200)
+  const siteName = (meta.siteName || '').trim().slice(0, 80)
+  const image = (meta.image || '').trim()
+  const description = (meta.description || '').trim().slice(0, 400)
+  if (!title && !siteName && !image) return JSON.stringify({ url: href })
+  return JSON.stringify({ url: href, title, description, image, siteName })
 }
 
 /* ---------------- 组卡（纯函数，Node 测试直接导入） ---------------- */

@@ -191,8 +191,8 @@ AI 可获取面（`src/llms.ts`，`text/plain; charset=utf-8`，`public, max-age
 | --- | --- | --- |
 | GET | `/api/admin/weibo?status=all\|published\|draft&page=1&limit=20&range=all\|3d\|1m\|6m\|1y` | 列表（置顶优先，`range` 同文章列表的时间范围筛选；元素附 `imageList`、`topicList`、`videoView`、`commentCount`） |
 | GET | `/api/admin/weibo/:id` | 单条原稿（前台卡片「编辑」的数据源，附 `imageList`、`topicList`、`videoView`） |
-| POST | `/api/admin/weibo` | 新建（发布或存草稿）。Body：`content` / `images` / `video` / `status` / `quoteId`（引用哪条微博，0 或省略 = 不引用；只引用不写字也算合法微博） |
-| PUT | `/api/admin/weibo/:id` | 更新（转回草稿会自动取消置顶）。`quoteId` **缺键 = 保留原引用**，显式传 0 = 取消引用；引用目标必须是现存已发布微博（草稿/回收站/自己 → 400） |
+| POST | `/api/admin/weibo` | 新建（发布或存草稿）。Body：`content` / `images` / `video` / `status` / `quoteId`（引用哪条微博，0 或省略 = 不引用；只引用不写字也算合法微博）。`link` 由服务端按正文第一个外链抓 OG 生成，**不读客户端传入** |
+| PUT | `/api/admin/weibo/:id` | 更新（转回草稿会自动取消置顶）。`quoteId` **缺键 = 保留原引用**，显式传 0 = 取消引用；引用目标必须是现存已发布微博（草稿/回收站/自己 → 400）。`link` 随正文重算（正文逐字未变则沿用上次结果，不重抓） |
 | POST | `/api/admin/weibo/:id/pin` | Body `{pinned:true/false}` |
 | DELETE | `/api/admin/weibo/:id` | 删除：**移入回收站**（软删，30 天后自动彻底清除；其下评论保留，恢复时一并跟回；彻底删除见下方「回收站」） |
 

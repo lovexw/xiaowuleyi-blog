@@ -1183,6 +1183,8 @@ const SCHEMA_COLUMNS: { table: string; column: string; ddl: string }[] = [
   { table: 'weibo', column: 'views', ddl: 'ALTER TABLE weibo ADD COLUMN views INTEGER NOT NULL DEFAULT 0' },
   // 微博引用（src/render.ts weiboQuoteHtml）：老库缺列时补 0 起步，存量微博 = 都不引用
   { table: 'weibo', column: 'quote_id', ddl: 'ALTER TABLE weibo ADD COLUMN quote_id INTEGER NOT NULL DEFAULT 0' },
+  // 微博链接卡（src/render.ts weiboLinkCardHtml）：整列存一份抓好的 OG 摘要 JSON，渲染时零出网
+  { table: 'weibo', column: 'link', ddl: "ALTER TABLE weibo ADD COLUMN link TEXT NOT NULL DEFAULT ''" },
   { table: 'weibo', column: 'topics', ddl: "ALTER TABLE weibo ADD COLUMN topics TEXT NOT NULL DEFAULT '[]'" },
   { table: 'weibo', column: 'pinned', ddl: 'ALTER TABLE weibo ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0' },
   // 微博视频（B19）：一列存单个视频的 JSON（url + 封面帧 + 宽高），空串 = 无视频；写侧解析 parseWeiboVideo / 读侧过滤 weiboVideoView

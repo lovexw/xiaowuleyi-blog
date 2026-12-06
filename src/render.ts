@@ -4,7 +4,7 @@ import { weiboImageList, weiboVideoView } from './db'
 import { assetUrl, assetVersion } from './assets'
 import { renderFooterHtml } from './hooks'
 import { outHref } from './outlink'
-import { cstDate, esc, excerpt, extractWeiboTopics, fmtDate, fmtDateCN, fmtDateTime, isoDate, plainText } from './utils'
+import { cstDate, esc, excerpt, extractWeiboTopics, fmtDate, fmtDateCN, fmtDateTime, isoDate, plainText, trimUrlTail } from './utils'
 import { replaceEmoji } from './emoji'
 import { appearanceHeadStyle } from './appearance'
 import { customCssHeadStyle } from './skinpack'
@@ -732,6 +732,8 @@ export interface WeiboItemView {
   quoted?: WeiboQuoteView | null
   /** 引用目标 id（0 = 不引用）：列表摘要里判断「这是条转发」用（首页入口卡不展开引用内容） */
   quoteId?: number
+  /** 正文第一个外链的链接卡（见 weiboLinkView）：null / 缺省 = 没有卡片（正文里的链接照旧普通链接） */
+  link?: WeiboLinkView | null
 }
 
 /** 引用块视图：被引用微博在引用卡里的最小投影。
@@ -804,6 +806,7 @@ export function weiboItemView(w: WeiboRow, commentCount = 0, quoted: WeiboQuoteV
     pinned: !!w.pinned,
     quoted: quoted,
     quoteId: w.quote_id || 0,
+    link: weiboLinkView(w.link || ''),
   }
 }
 
@@ -842,29 +845,6 @@ export function weiboVideoHtml(v: WeiboVideoView): string {
   return `<div class="wb-video${portrait ? ' is-portrait' : ''}${v.poster ? '' : ' is-plain'}"><video controls playsinline preload="metadata"${poster}${ratio}><source src="${src}" type="${mime}"><a class="wb-video-fallback" href="${src}" target="_blank" rel="noopener noreferrer">视频</a></video>${badge}</div>`
 }
 
-/** 微博正文链接尾部标点（句读/引号/右括号）留在链接外，括号配对时保留（维基百科类 URL）。
- *  site.js 的 wbTextHtml 有一份同逻辑镜像，改动两边同步 */
-export function trimUrlTail(u: string): string {
-  let s = u
-  while (s.length > 1) {
-    const last = s[s.length - 1]
-    if (last === ')') {
-      const opens = (s.match(/\(/g) || []).length
-      if ((s.match(/\)/g) || []).length > opens) {
-        s = s.slice(0, -1)
-        continue
-      }
-      break
-    }
-    if (".,;:!?>'、。，；：！？）】」』》›»…·".includes(last)) {
-      s = s.slice(0, -1)
-      continue
-    }
-    break
-  }
-  return s
-}
-
 /** 微博正文分词：URL 与 #话题 共用一个正则一次扫描（先转链接再扫话题会把 href 里的
  *  #fragment 误判成话题、把生成的锚点拆坏）。URL 不吞 CJK 字符与全角标点——
  *  「https://x.com的官网」这类中文紧贴的写法，链接应停在汉字前。
@@ -893,6 +873,83 @@ export function weiboTextHtml(content: string): string {
     else out += `<a class="wb-topic" href="/weibo?topic=${encodeURIComponent(name)}">${esc(m[0])}</a>`
   }
   return out + replaceEmoji(esc(content.slice(last)))
+}
+
+/** 微博链接卡的展示模型（存库 JSON 的解析结果）。title / siteName / image 全空 = 只留纯链接，
+ *  渲染层不出卡——抓取失败或目标页没有 OG 信息时存的正是这样一条只有 url 的记录 */
+export interface WeiboLinkView {
+  url: string
+  title: string
+  description: string
+  image: string
+  siteName: string
+}
+
+/** 卡片字段上界（存库前不截，渲染截：库里留完整值，改样式/改阈值不必重抓） */
+const WB_LC_TITLE_MAX = 90
+const WB_LC_DESC_MAX = 140
+const WB_LC_SITE_MAX = 40
+
+/** 一行文案折行截断（按码点，不劈代理对） */
+function clampLine(s: string, n: number): string {
+  const chars = Array.from(s.replace(/\s+/g, ' ').trim())
+  return chars.length > n ? chars.slice(0, n).join('') + '…' : chars.join('')
+}
+
+/** 存库 JSON → 展示模型。非法 JSON / 非 http(s) 地址一律 null（调用方当没有卡片） */
+export function weiboLinkView(raw: string): WeiboLinkView | null {
+  const s = (raw || '').trim()
+  if (!s) return null
+  let o: Record<string, unknown>
+  try {
+    o = JSON.parse(s) as Record<string, unknown>
+  } catch {
+    return null
+  }
+  if (!o || typeof o !== 'object') return null
+  const url = String(o.url ?? '').trim()
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return null
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+  const image = String(o.image ?? '').trim()
+  return {
+    url: u.href,
+    title: clampLine(String(o.title ?? ''), WB_LC_TITLE_MAX),
+    description: clampLine(String(o.description ?? ''), WB_LC_DESC_MAX),
+    // 图只放行 http(s)：抓来的 og:image 来自第三方页面，javascript: / data: 不进 src
+    image: /^https?:\/\//i.test(image) ? image : '',
+    siteName: clampLine(String(o.siteName ?? ''), WB_LC_SITE_MAX),
+  }
+}
+
+/** 链接卡 HTML：整卡一个 <a>（外域仍过 /go 中间页，与正文里的普通链接同一口径），
+ *  上大图下文字；没有可用摘要（title/siteName/image 全空）时返回空串，正文里的链接就是普通链接。
+ *  外站图直接引用、不转存：卡图只是装饰，加载失败有背景色兜底（CSP 禁内联脚本，不能挂 onerror） */
+export function weiboLinkCardHtml(v: WeiboLinkView): string {
+  if (!v.title && !v.siteName && !v.image) return ''
+  let host = v.siteName
+  if (!host) {
+    try {
+      host = new URL(v.url).hostname
+    } catch {
+      host = ''
+    }
+  }
+  const media = v.image
+    ? `<div class="wb-lc-media"><img src="${esc(v.image)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></div>`
+    : ''
+  return `<a class="wb-lc${media ? '' : ' is-text'}" href="${esc(outHref(v.url))}" target="_blank" rel="noopener noreferrer nofollow">
+  ${media}
+  <div class="wb-lc-body">
+    ${host ? `<span class="wb-lc-host">${esc(host)}</span>` : ''}
+    ${v.title ? `<span class="wb-lc-title">${esc(v.title)}</span>` : ''}
+    ${v.description ? `<span class="wb-lc-desc">${esc(v.description)}</span>` : ''}
+  </div>
+</a>`
 }
 
 /** 微博话题条：默认不显示（避免标签堆满页头）；仅从正文 #话题 链接进入筛选时，显示「全部 + 当前话题」方便退出筛选 */
@@ -1042,6 +1099,7 @@ export function weiboCards(o: {
   ${w.quoted ? weiboQuoteHtml(w.quoted) : ''}
   ${w.video ? weiboVideoHtml(w.video) : ''}
   ${weiboImageGrid(w.images)}
+  ${w.link ? weiboLinkCardHtml(w.link) : ''}
   ${foot}
   ${panel}
 </article>`

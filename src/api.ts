@@ -125,7 +125,7 @@ import {
 import { listTrash, restorePostStatus, trashTable, type TrashTable } from './trash'
 import { classifyBrowser, classifyDevice, cleanPath, cleanRef, cleanTitle, cleanVid, getVisitStats, recordVisit } from './stats'
 import { getBotStats } from './bots'
-import { fetchLinkMeta, fetchableUrl } from './linkmeta'
+import { fetchLinkMeta, fetchWeiboLinkJson, fetchableUrl } from './linkmeta'
 import { BROWSER_UA, buildCardHtml, coverProxyHostOk, coverReferer, fetchDoubanDetail, probeRelay, resolveCardCover, sanitizeMediaItem, searchMedia, subjectIdFromUrl, validateRelay, type MediaItem } from './douban'
 import { THEMES } from './themes/registry'
 import type { CommentRow, Env, PostRow, SessionUser, SettingsMap } from './types'
@@ -944,8 +944,10 @@ api.post('/admin/weibo', async (c) => {
     if (!target || target.status !== 'published') return jsonError('要引用的微博不存在或还没发布')
   }
   const now = Date.now()
+  // 链接卡：正文第一个外链的 OG 摘要（抓不到 / 草稿 → ''，正文里的链接照旧普通链接）
+  const link = await fetchWeiboLinkJson({ content: p.content, status: p.status })
   const res = await c.env.DB.prepare(
-    'INSERT INTO weibo (content, images, video, topics, quote_id, status, published_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    'INSERT INTO weibo (content, images, video, topics, quote_id, link, status, published_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   )
     .bind(
       p.content,
@@ -953,6 +955,7 @@ api.post('/admin/weibo', async (c) => {
       p.video ? JSON.stringify(p.video) : '',
       JSON.stringify(p.topics),
       quoteId,
+      link,
       p.status,
       p.status === 'published' ? now : null,
       now,
@@ -991,10 +994,17 @@ api.put('/admin/weibo/:id', async (c) => {
   const pinned = p.status === 'published' ? existing.pinned : 0
   // video 缺键即保留（undefined）：老调用点不发这个键，不能把已有视频清掉
   const video = p.video === undefined ? existing.video : p.video ? JSON.stringify(p.video) : ''
+  // 链接卡：正文改过才重抓（正文逐字未变则复用上次结果，编辑配图 / 上下架不必等出网）
+  const link = await fetchWeiboLinkJson({
+    content: p.content,
+    prevContent: existing.content,
+    prevLink: existing.link,
+    status: p.status,
+  })
   await c.env.DB.prepare(
-    'UPDATE weibo SET content = ?, images = ?, video = ?, topics = ?, quote_id = ?, status = ?, pinned = ?, published_at = ?, updated_at = ? WHERE id = ?'
+    'UPDATE weibo SET content = ?, images = ?, video = ?, topics = ?, quote_id = ?, link = ?, status = ?, pinned = ?, published_at = ?, updated_at = ? WHERE id = ?'
   )
-    .bind(p.content, JSON.stringify(p.images), video, JSON.stringify(p.topics), quoteId, p.status, pinned, publishedAt, Date.now(), id)
+    .bind(p.content, JSON.stringify(p.images), video, JSON.stringify(p.topics), quoteId, link, p.status, pinned, publishedAt, Date.now(), id)
     .run()
   // 微博总数记账位：状态跃迁才增减（草稿→发布 +1，发布→草稿 -1），原状态不变不扰
   if (p.status === 'published' && existing.status !== 'published') await bumpWeiboCount(c.env.DB, 1)

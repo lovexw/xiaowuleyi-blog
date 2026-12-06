@@ -1,8 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { friendLinkCards, fmtWeiboViews, weiboCards, weiboComposer, weiboHomeEntry, weiboItemView, weiboQuoteHtml, weiboQuoteView, weiboVideoHtml, type WeiboItemView } from '../src/render.ts'
+import { friendLinkCards, fmtWeiboViews, weiboCards, weiboComposer, weiboHomeEntry, weiboItemView, weiboLinkCardHtml, weiboLinkView, weiboQuoteHtml, weiboQuoteView, weiboVideoHtml, type WeiboItemView } from '../src/render.ts'
 import { DEFAULT_SETTINGS, parseWeiboVideo, weiboImageList, weiboVideoView } from '../src/db.ts'
+import { firstWeiboUrl } from '../src/linkmeta.ts'
 import { MAX_UPLOAD_BYTES } from '../src/store.ts'
 import { esc } from '../src/utils.ts'
 
@@ -450,4 +451,95 @@ test('weiboItemView：行 → 视图统一收口，拷全 views / 图片 / 视�
   // 时间取 published_at 优先（草稿才回落 created_at）
   assert.equal(v.created_at, 1759651200000)
   assert.equal(weiboItemView({ ...row, published_at: null }).created_at, 1759600000000)
+})
+
+// ── 微博链接卡：正文第一个外链的 OG 摘要（写侧 src/api.ts resolveWeiboLink → 存库 → 读侧 weiboLinkView）──
+test('firstWeiboUrl：只认第一个 http(s)，尾部标点与紧贴的汉字都不吞进链接', () => {
+  assert.equal(firstWeiboUrl('看这个 https://example.com/a?b=1。不错'), 'https://example.com/a?b=1')
+  assert.equal(firstWeiboUrl('https://x.com的官网'), 'https://x.com')
+  assert.equal(firstWeiboUrl('结尾带句号 https://example.com/a.'), 'https://example.com/a')
+  assert.equal(firstWeiboUrl('https://a.com/1 还有 https://b.com/2'), 'https://a.com/1')
+  assert.equal(firstWeiboUrl('#只有话题 没有链接'), '')
+})
+
+test('weiboLinkView：非法 JSON / 非 http(s) / 相对地址一律当没有卡', () => {
+  assert.equal(weiboLinkView(''), null)
+  assert.equal(weiboLinkView('   '), null)
+  assert.equal(weiboLinkView('不是 JSON'), null)
+  assert.equal(weiboLinkView('{"url":"javascript:alert(1)"}'), null)
+  assert.equal(weiboLinkView('{"url":"/post/2026-01-01"}'), null)
+  assert.equal(weiboLinkView('{"url":"ftp://example.com/a"}'), null)
+})
+
+test('weiboLinkView：抓失败的 {url} 占位解析得出来，但不出卡（不生成只有域名的空壳）', () => {
+  const v = weiboLinkView('{"url":"https://example.com/x"}')
+  assert.ok(v)
+  assert.equal(v.url, 'https://example.com/x')
+  assert.equal(v.title, '')
+  assert.equal(weiboLinkView('{"url":"https://example.com/x"}') && weiboLinkCardHtml(v), '')
+})
+
+test('weiboLinkCardHtml：外链仍走 /go 中间页，图带 no-referrer + lazy，摘要折行', () => {
+  const html = weiboLinkCardHtml({
+    url: 'https://example.com/post/1',
+    title: '一篇被引用的文章',
+    description: '摘要文字',
+    image: 'https://cdn.example.com/cover.jpg',
+    siteName: 'example.com',
+  })
+  assert.match(html, /<a class="wb-lc" href="\/go\?u=https%3A%2F%2Fexample\.com%2Fpost%2F1"/)
+  assert.match(html, /rel="noopener noreferrer nofollow"/)
+  assert.match(html, /<img src="https:\/\/cdn\.example\.com\/cover\.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">/)
+  assert.match(html, /<span class="wb-lc-host">example\.com<\/span>/)
+  assert.match(html, /<span class="wb-lc-title">一篇被引用的文章<\/span>/)
+  assert.match(html, /<span class="wb-lc-desc">摘要文字<\/span>/)
+})
+
+test('weiboLinkCardHtml：无图退文字卡，无 siteName 用域名兜底，缺摘要就不出那一行', () => {
+  const html = weiboLinkCardHtml({ url: 'https://news.example.com/a', title: '标题', description: '', image: '', siteName: '' })
+  assert.match(html, /class="wb-lc is-text"/)
+  assert.doesNotMatch(html, /wb-lc-media/)
+  assert.doesNotMatch(html, /wb-lc-desc/)
+  assert.match(html, /<span class="wb-lc-host">news\.example\.com<\/span>/)
+})
+
+test('weiboLinkCardHtml：og:image 只放行 http(s)（第三方页面抓来的值不进 src）', () => {
+  const v = weiboLinkView(
+    JSON.stringify({ url: 'https://example.com/a', title: 'T', image: 'javascript:alert(1)', siteName: 'example.com' })
+  )
+  assert.ok(v)
+  assert.equal(v.image, '')
+  assert.doesNotMatch(weiboLinkCardHtml(v), /<img/)
+})
+
+test('卡片：链接卡排在配图之后、底栏之前（图是内容主体，卡是附属信息）', () => {
+  const html = weiboCards({
+    ...base,
+    items: [{ ...item, images: ['/images/u/a.jpg'], link: weiboLinkView('{"url":"https://example.com/a","title":"T"}') }],
+  })
+  assert.match(html, /wb-imgs[\s\S]*wb-lc[\s\S]*wb-foot/)
+})
+
+test('weiboItemView：行里的 link JSON 解析成视图，空串 / 坏数据当没有卡', () => {
+  const row = {
+    id: 9,
+    content: '正文 https://example.com/a',
+    images: '[]',
+    video: '',
+    topics: '[]',
+    status: 'published' as const,
+    pinned: 0,
+    likes: 0,
+    views: 0,
+    quote_id: 0,
+    link: '{"url":"https://example.com/a","title":"标题","description":"","image":"","siteName":"example.com"}',
+    published_at: 1759651200000,
+    created_at: 1759651200000,
+    updated_at: 1759651200000,
+    deleted_at: null,
+  }
+  const v = weiboItemView(row)
+  assert.equal(v.link?.title, '标题')
+  assert.equal(weiboItemView({ ...row, link: '' }).link, null)
+  assert.equal(weiboItemView({ ...row, link: '坏数据' }).link, null)
 })
