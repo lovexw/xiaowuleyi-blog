@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { ftsMatchExpr, searchPages, searchPosts, searchWeibo, suggestSearch } from '../src/fts.ts'
 import { ensureSchema } from '../src/db.ts'
+import { plainText } from '../src/utils.ts'
 
 // ── FTS5 全文搜索（src/fts.ts，ROADMAP B4）──
 // 用 node:sqlite 执行真实的 schema.sql 建库（docker-poc 与测试共用这份文件，
@@ -83,9 +84,11 @@ function seedPost(
   content: string,
   o: { minTier?: string; deletedAt?: number } = {}
 ) {
+  // search_text 是搜索语料（正文纯文本），必须与生产写入路径一样同步算出来：
+  // 只填 content 的话索引里是空语料，正文关键词搜不到（2026-12 语料换血后的口径）
   db.prepare(
-    "INSERT INTO posts (slug, title, content, status, min_tier, deleted_at, created_at, updated_at) VALUES (?, ?, ?, 'published', ?, ?, 1, 1)"
-  ).run(slug, title, content, o.minTier ?? 'all', o.deletedAt ?? null)
+    "INSERT INTO posts (slug, title, content, search_text, status, min_tier, deleted_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'published', ?, ?, 1, 1)"
+  ).run(slug, title, content, plainText(content), o.minTier ?? 'all', o.deletedAt ?? null)
 }
 
 test('searchPosts：FTS 命中 + bm25 相关度排序 + 加密文/回收站排除（增量路径 A）', async (t) => {
@@ -98,7 +101,7 @@ test('searchPosts：FTS 命中 + bm25 相关度排序 + 加密文/回收站排�
   seedPost(db, 'p2', '进阶篇', '部署教程重复出现，部署教程再提，部署教程三现')
   seedPost(db, 'p3', '会员密码文', '部署教程也在锁文里', { minTier: 'member' })
   seedPost(db, 'p4', '回收站文', '部署教程已删', { deletedAt: 99 })
-  db.exec("INSERT INTO posts (slug, title, content, status, created_at, updated_at) VALUES ('p5','草稿','部署教程草稿','draft',1,1)")
+  db.exec("INSERT INTO posts (slug, title, content, search_text, status, created_at, updated_at) VALUES ('p5','草稿','部署教程草稿','部署教程草稿','draft',1,1)")
 
   const r = await searchPosts(d1, '部署教程', { perPage: 50 })
   assert.deepEqual(
@@ -149,8 +152,8 @@ test('searchPosts：词内双引号的用户输入不炸 MATCH', async () => {
 /** 带发布时间的种子（排序测试要能控制「谁更新」） */
 function seedPostAt(db: DatabaseSync, slug: string, title: string, content: string, ts: number) {
   db.prepare(
-    `INSERT INTO posts (slug, title, content, status, created_at, updated_at, published_at) VALUES (?,?,?,'published',?,?,?)`
-  ).run(slug, title, content, ts, ts, ts)
+    `INSERT INTO posts (slug, title, content, search_text, status, created_at, updated_at, published_at) VALUES (?,?,?,?,'published',?,?,?)`
+  ).run(slug, title, content, plainText(content), ts, ts, ts)
 }
 
 test('searchPosts：分页——先 COUNT 再取页，越界页码回落到最后一页', async () => {
@@ -318,4 +321,80 @@ test('searchWeibo：FTS 命中已发布微博，草稿与回收站不出现；�
   assert.equal(short.total, 1, '2 字词走 LIKE 扫微博表（微博行数少，扫表够快）')
   const miss = await searchWeibo(d1, '不存在的词组', 20)
   assert.deepEqual(miss.items, [])
+})
+
+// ── 搜索语料污染回归（2026-12 事故）────────────────────────────────
+// 线上搜 "401" 出 8 篇，7 篇的 401 藏在 <img src="/images/u/btc/88401a255c..png"> 的哈希和
+// 微信外链 ?mid=2649768401& 的参数里，读者可见文本根本没有。语料换血后两条路径都只认纯文本。
+
+test('searchPosts：HTML 属性里的哈希/参数不算命中，正文可见文本才算', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(SCHEMA_SQL)
+  const d1 = d1FromSqlite(db)
+  await ensureSchema(d1)
+  // 干扰项：正文可见文本里没有 401，只有图片文件名哈希里带 401
+  seedPost(db, 'hash-a', '投资比特币', '<p>炒比特币赔了钱，看着就难受。</p><p><img alt="图片" src="/images/u/btc/88401a255c06ef5b.png"></p>')
+  seedPost(db, 'hash-b', '崩君莫笑', '<p>2b后面的逗号应该改成冒号</p><p><img src="/images/u/btc/c40114a469f4b613.png"></p>')
+  seedPost(db, 'hash-c', '写作能力', '<p>新年礼物清单在这里</p><p><img src="/images/u/btc/1156551aab466401.webp"></p>')
+  // 唯一的真命中：正文里写着 401k
+  seedPost(db, 'real', '标普500与策略公司', '<p>养老金（比如美国的 401k）被动买入指数基金。</p>')
+
+  const r = await searchPosts(d1, '401', { perPage: 10 })
+  assert.deepEqual(r.items.map((p) => p.slug), ['real'], '只有可见文本里真出现 401 的那篇算命中')
+  assert.equal(r.total, 1)
+})
+
+test('searchPosts：短词（LIKE 兜底路径）同样不把 HTML 属性当语料', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(SCHEMA_SQL)
+  const d1 = d1FromSqlite(db)
+  await ensureSchema(d1)
+  seedPost(db, 'fake', '随笔', '<p>今天天气不错</p><p><img src="/images/u/btc/a1b2.png?x=401"></p>')
+  seedPost(db, 'real', '随笔二', '<p>说说 401 的含义</p>')
+  // 2 字词走 LIKE：语料必须是 search_text，否则 img 的 query 参数（?x=401）会命中
+  const r = await searchPosts(d1, '40', { perPage: 10 })
+  assert.deepEqual(r.items.map((p) => p.slug), ['real'], '只有可见文本含 40 的那篇算命中（401 里含 40）')
+  assert.equal((await searchPosts(d1, '说说', { perPage: 10 })).total, 1)
+})
+
+test('searchPages：页面正文同样只认纯文本', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(SCHEMA_SQL)
+  const d1 = d1FromSqlite(db)
+  await ensureSchema(d1)
+  db.prepare(
+    "INSERT INTO pages (title, slug, content, status, sort, created_at, updated_at) VALUES ('关于','about-x','<p>这里没有关键词</p><img src=\"/x/88401a.png\">','published',1,1,1)"
+  ).run()
+  db.prepare(
+    "INSERT INTO pages (title, slug, content, status, sort, created_at, updated_at) VALUES ('项目','proj-x','<p>记账工具，讲 401 的含义</p>','published',2,1,1)"
+  ).run()
+  const hit = await searchPages(d1, '401')
+  assert.deepEqual(hit.items.map((p) => p.slug), ['proj-x'])
+})
+
+test('存量老库升级：回填 search_text + 换虚表列，旧 HTML 哈希退出语料', async () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(SCHEMA_SQL)
+  const d1 = d1FromSqlite(db)
+  // 模拟改造前的库：虚表还是 content 列，存量行 search_text 空，ftsSeeded 已在场（旧库跑过重建）
+  db.exec('DROP TABLE posts_fts')
+  db.exec(
+    "CREATE VIRTUAL TABLE posts_fts USING fts5(title, summary, content, tokenize='trigram', content='posts', content_rowid='id')"
+  )
+  db.prepare(
+    "INSERT INTO posts (slug, title, content, status, created_at, updated_at) VALUES ('old-fake','旧文','<p>只有图片</p><img src=\"/images/u/btc/88401a255c.png\">','published',1,1)"
+  ).run()
+  db.prepare(
+    "INSERT INTO posts (slug, title, content, status, created_at, updated_at) VALUES ('old-real','旧真','<p>正文里写着 401k</p>','published',1,1)"
+  ).run()
+  db.exec('INSERT INTO posts_fts(rowid, title, summary, content) SELECT id, title, summary, content FROM posts')
+  db.exec("INSERT INTO settings (key, value) VALUES ('ftsSeeded', '1')")
+
+  await ensureSchema(d1) // 记账位 searchTextSeeded 缺失 → 回填 + 换表 + rebuild
+
+  const r = await searchPosts(d1, '401', { perPage: 10 })
+  assert.deepEqual(r.items.map((p) => p.slug), ['old-real'], '存量行回填纯文本后，假命中消失、真命中还在')
+  // 索引结构也换了列（旧 content 列不再参与 MATCH）
+  const cols = db.prepare('PRAGMA table_info(posts_fts)').all() as { name: string }[]
+  assert.ok(cols.some((c) => c.name === 'search_text'), 'posts_fts 已换成 search_text 语料列')
 })

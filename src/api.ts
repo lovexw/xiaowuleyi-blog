@@ -129,7 +129,7 @@ import { fetchLinkMeta, fetchWeiboLinkJson, fetchableUrl } from './linkmeta'
 import { BROWSER_UA, buildCardHtml, coverProxyHostOk, coverReferer, fetchDoubanDetail, probeRelay, resolveCardCover, sanitizeMediaItem, searchMedia, subjectIdFromUrl, validateRelay, type MediaItem } from './douban'
 import { THEMES } from './themes/registry'
 import type { CommentRow, Env, PostRow, SessionUser, SettingsMap } from './types'
-import { appendOldSlug, clampInt, cleanDisabledPlugins, cleanSlug, excerpt, extractWeiboTopics, fmtDateCN, isValidQQ, jsonItemLikePattern, LIST_RANGES, listRangeCutoff, normalizeLinkUrl, pageWindowCutoff, sha256Hex, siteVisibleCutoff, slugify, weiboVisibleCutoff } from './utils'
+import { appendOldSlug, clampInt, cleanDisabledPlugins, cleanSlug, excerpt, extractWeiboTopics, fmtDateCN, isValidQQ, jsonItemLikePattern, LIST_RANGES, listRangeCutoff, normalizeLinkUrl, pageWindowCutoff, plainText, sha256Hex, siteVisibleCutoff, slugify, weiboVisibleCutoff } from './utils'
 
 type AppEnv = { Bindings: Env; Variables: { user: SessionUser } }
 
@@ -629,13 +629,15 @@ api.post('/admin/posts', async (c) => {
   // 自动摘要取净化后的正文（与 PUT 更新同口径：粘贴内容里的标签/实体不进导读面）
   const clean = sanitizeHtml(p.content)
   const res = await c.env.DB.prepare(
-    `INSERT INTO posts (slug, title, content, summary, cover, tags, status, pinned, author_id, published_at, publish_at, min_tier, ai_generated, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO posts (slug, title, content, search_text, summary, cover, tags, status, pinned, author_id, published_at, publish_at, min_tier, ai_generated, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       slug,
       title,
       clean,
+      // 搜索语料（src/fts.ts）：正文纯文本，index 与 LIKE 兜底都只认它
+      plainText(clean),
       // 需要口令的文章自动摘要留空：summary 列是对外导读面（RSS description / meta / 公开列表），
       // 不能拿锁住的正文截前 80 字泄出去；作者手填的摘要照常保留（作者主动公开的导读）
       p.summary || (p.minTier !== 'all' ? '' : excerpt(clean, 80)),
@@ -746,13 +748,14 @@ api.put('/admin/posts/:id', async (c) => {
   // AI 生成标注：同缺键即保留口径（列表页只发 {status} 的 PUT 不得误清）
   const aiGenerated = p.has.aiGenerated ? p.aiGenerated : (existing.ai_generated ?? 0)
   await c.env.DB.prepare(
-    `UPDATE posts SET slug = ?, old_slugs = ?, title = ?, content = ?, summary = ?, cover = ?, tags = ?, status = ?, pinned = ?, published_at = ?, publish_at = ?, min_tier = ?, ai_generated = ?, updated_at = ? WHERE id = ?`
+    `UPDATE posts SET slug = ?, old_slugs = ?, title = ?, content = ?, search_text = ?, summary = ?, cover = ?, tags = ?, status = ?, pinned = ?, published_at = ?, publish_at = ?, min_tier = ?, ai_generated = ?, updated_at = ? WHERE id = ?`
   )
     .bind(
       slug,
       oldSlugs,
       title,
       content,
+      plainText(content),
       summary,
       cover,
       tags,
@@ -2246,13 +2249,14 @@ api.post('/admin/import/wxr', async (c) => {
         if (p.status === 'published' && p.publishedAt == null) publishedNoTime++
         const res = await db
           .prepare(
-            `INSERT INTO posts (slug, title, content, summary, cover, tags, status, pinned, author_id, published_at, publish_at, min_tier, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
+            `INSERT INTO posts (slug, title, content, search_text, summary, cover, tags, status, pinned, author_id, published_at, publish_at, min_tier, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
           )
           .bind(
             nextSlug(p.slug || p.title, p.wpId),
             p.title,
             clean,
+            plainText(clean),
             // 摘要：WXR 手写摘要优先；锁文留空（summary 是对外导读面，同 api.ts 建文口径）
             p.excerpt.trim() || (p.password ? '' : excerpt(clean, 80)),
             '', // 封面由图片转存阶段回填（_thumbnail_id → 附件映射）
@@ -2370,8 +2374,8 @@ api.post('/admin/import/wxr/step', async (c) => {
       continue
     }
     await Promise.all([
-      c.env.DB.prepare('UPDATE posts SET content = replace(content, ?, ?), cover = replace(cover, ?, ?) WHERE content LIKE ? OR cover = ?')
-        .bind(url, local, url, local, `%${url}%`, url)
+      c.env.DB.prepare('UPDATE posts SET content = replace(content, ?, ?), search_text = replace(search_text, ?, ?), cover = replace(cover, ?, ?) WHERE content LIKE ? OR cover = ?')
+        .bind(url, local, url, local, url, local, `%${url}%`, url)
         .run(),
       c.env.DB.prepare('UPDATE pages SET content = replace(content, ?, ?) WHERE content LIKE ?').bind(url, local, `%${url}%`).run(),
     ])

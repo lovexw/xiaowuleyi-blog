@@ -41,7 +41,7 @@
 | [/post/:slug](https://blog.xiaowuleyi.com/) | **文章页**：正文、点赞、留言、分享、楼中楼评论、相关文章；自动输出 OG 分享标签与 schema.org JSON-LD 结构化数据（搜索引擎收录基本盘，无需配置）；草稿只有本人登录后加 `?preview=1` 才能看到 |
 | [/category/:slug](https://blog.xiaowuleyi.com/) | **分类归档页**（顶部「分类话题」菜单里点分类进入） |
 | [/tag/:tag](https://blog.xiaowuleyi.com/) | **标签归档页**（菜单里点话题进入，带文章计数） |
-| [/search?q=](https://blog.xiaowuleyi.com/search) | **搜索页**：全文关键词搜索（FTS5 索引，结果按相关度排序），文章展示前 50 条、站内微博一并纳入（前 20 条）；不足 3 个字的短词自动退回普通匹配 |
+| [/search?q=](https://blog.xiaowuleyi.com/search) | **搜索页**：全文关键词搜索（FTS5 索引，结果按相关度排序），文章展示前 50 条、站内微博一并纳入（前 20 条）；不足 3 个字的短词自动退回普通匹配。**只搜读者看得见的字**——正文里的图片地址、外链参数不算命中（否则搜「401」会翻出图片文件名里带 401 的文章）；标题和摘要都没提到关键词时，摘要位会换成正文里命中处的上下文片段（关键词高亮） |
 | [/about](https://blog.xiaowuleyi.com/about) | **关于我**：独立的作者介绍页，内容在后台「页面」维护（页面系统承载） |
 | [/random](https://blog.xiaowuleyi.com/random) | **随机阅读**：随机跳到一篇已发布文章 |
 | [/rss.xml](https://blog.xiaowuleyi.com/rss.xml) · [/feed.json](https://blog.xiaowuleyi.com/feed.json) · [/sitemap.xml](https://blog.xiaowuleyi.com/sitemap.xml) | RSS 全文订阅与站点地图（自动生成）；`/feed.json` 是 JSON Feed 1.1 机器可读订阅格式（内容口径与 RSS 一致）；常用别名路径（`/feed`、`/rss`、`/atom.xml`、`/index.xml`、`/feeds/posts/default`、`?feed=rss2`）同样可订阅，前端与站点地图只展示规范地址 |

@@ -17,7 +17,7 @@ import { fetchPublicResource } from './fetchsafe'
 import { sanitizeHtml } from './sanitize'
 import { transferImage } from './store'
 import type { Env, SessionUser } from './types'
-import { esc, excerpt, slugify } from './utils'
+import { esc, excerpt, plainText, slugify } from './utils'
 
 type CollectEnv = { Bindings: Env; Variables: { user: SessionUser } }
 
@@ -573,10 +573,10 @@ collectRoutes.post('/wechat', async (c) => {
   const now = Date.now()
   const slug = await uniqueSlug(c.env.DB, slugify(title) || `c-${now.toString(36)}`)
   const res = await c.env.DB.prepare(
-    `INSERT INTO posts (slug, title, content, summary, cover, tags, status, pinned, author_id, published_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, '[]', 'draft', 0, ?, ?, ?, ?)`
+    `INSERT INTO posts (slug, title, content, search_text, summary, cover, tags, status, pinned, author_id, published_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, '[]', 'draft', 0, ?, ?, ?, ?)`
   )
-    .bind(slug, title, content, excerpt(content, 80), cover, c.get('user').id, meta.publishedAt, now, now)
+    .bind(slug, title, content, plainText(content), excerpt(content, 80), cover, c.get('user').id, meta.publishedAt, now, now)
     .run()
   // 草稿响应统一过 postAdminView（db.ts）：password_hash 永不出接口，与其他后台文章出参同口径
   const post = await getPostById(c.env.DB, Number(res.meta.last_row_id))

@@ -7,7 +7,7 @@ import type {
   SettingsMap,
   WeiboRow,
 } from './types'
-import { clampInt, cstDate, excerpt, fmtDate, jsonItemLikePattern, likePattern, WEIBO_MAX_TOPICS } from './utils'
+import { clampInt, cstDate, excerpt, fmtDate, jsonItemLikePattern, likePattern, plainText, WEIBO_MAX_TOPICS } from './utils'
 import { normalizeAccess } from './protect'
 
 export const DEFAULT_SETTINGS: Record<string, string> = {
@@ -283,8 +283,10 @@ export async function listPosts(db: D1Database, opts: ListPostsOptions = {}): Pr
     binds.push(opts.status)
   }
   if (opts.q) {
-    // \% \_ 是字面转义，\ 本身必须先转义成 \\：声明了 ESCAPE '\' 后，搜「a\b」「尾随\」才不跑偏
-    where.push("(title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\')")
+    // \% \_ 是字面转义，\ 本身必须先转义成 \\：声明了 ESCAPE '\' 后，搜「a\b」「尾随\」才不跑偏。
+    // 正文那一项搜 search_text（纯文本）不是 content（HTML）：标签里的图片哈希、外链 URL 参数
+    // 都不是读者能看见的字，搜出来只会是假命中（2026-12，见 fts.ts 顶部说明）
+    where.push("(title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR search_text LIKE ? ESCAPE '\\')")
     binds.push(likePattern(opts.q), likePattern(opts.q), likePattern(opts.q))
     // 需要口令的文章整体退出关键词搜索：content LIKE 命中本身就会泄露「正文含此词」，
     // 可被用来探测锁住的内容。两档口令（fixed/member）一视同仁——会员体系时代的
@@ -366,7 +368,9 @@ export async function getPostById(db: D1Database, id: number): Promise<PostRow |
  *  （原始 min_tier 列可能还是会员时代的脏值）。放 db.ts 让 api.ts 与 collect.ts（采集草稿响应）
  *  共用同一出口，新出参一律过这里 */
 export function postAdminView(row: PostRow & { tagList?: string[]; categoryId?: number | null }) {
-  return { ...row, password_hash: undefined, minTier: normalizeAccess(row.min_tier) }
+  // search_text 是搜索语料（正文纯文本镜像，src/fts.ts），后台列表/编辑器用不上：
+  // 每篇多带一份全文会让文章列表的响应翻倍（2026-12 语料换血时一并摘掉）
+  return { ...row, search_text: undefined, password_hash: undefined, minTier: normalizeAccess(row.min_tier) }
 }
 
 /** slug 查重公共件：posts / pages 同一套「占用即加后缀」探测（categories 是重名即拒绝语义，不走这里）。
@@ -1176,6 +1180,9 @@ const SCHEMA_COLUMNS: { table: string; column: string; ddl: string }[] = [
   // 补不回来。posts/weibo 的 pinned 与 published_at 三列属于此类，ALTER 对已有列幂等跳过
   { table: 'posts', column: 'published_at', ddl: 'ALTER TABLE posts ADD COLUMN published_at INTEGER' },
   { table: 'posts', column: 'pinned', ddl: 'ALTER TABLE posts ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0' },
+  // 搜索语料（2026-12）：正文纯文本镜像，只给 posts_fts 与 LIKE 兜底当语料用，前台渲染仍读 content。
+  // 存量回填与虚表换列在 ensureSchema 的 searchTextSeeded 块（老库缺这列时先补空串，再同步算出来）
+  { table: 'posts', column: 'search_text', ddl: "ALTER TABLE posts ADD COLUMN search_text TEXT NOT NULL DEFAULT ''" },
   { table: 'weibo', column: 'published_at', ddl: 'ALTER TABLE weibo ADD COLUMN published_at INTEGER' },
   { table: 'weibo', column: 'likes', ddl: 'ALTER TABLE weibo ADD COLUMN likes INTEGER NOT NULL DEFAULT 0' },
   // 微博阅读量（前端曝光埋点，src/api.ts /public/weibo/views）：微博页整页走边缘缓存，
@@ -1294,22 +1301,32 @@ const SCHEMA_TABLES = [
   // 而 ensureSchema 是所有部署形态（生产 / 本地 / 演示）每次冷启动都会跑的通用迁移路径。
   // 虚表是可重建的派生索引：不进 BACKUP_TABLES，恢复备份后靠 ftsSeeded 记账位触发全量重建
   // （ftsSeeded 本身会随 settings 一起被备份带回，ensureSchema 里另有空索引自愈探测兜底）
-  `CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(title, summary, content, tokenize='trigram', content='posts', content_rowid='id')`,
+  // 语料是 search_text（正文纯文本）而不是 content（HTML 原文）：2026-12 修的搜索污染事故——
+  // 搜 "401" 命中 8 篇，7 篇的 "401" 藏在 <img src="/images/u/btc/88401a255c...png"> 的哈希和
+  // 微信外链 ?mid=2649768401& 的参数里，读者可见文本里根本没有。索引与 LIKE 兜底都只认读者可见文本。
+  `CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(title, summary, search_text, tokenize='trigram', content='posts', content_rowid='id')`,
   `CREATE VIRTUAL TABLE IF NOT EXISTS weibo_fts USING fts5(content, tokenize='trigram', content='weibo', content_rowid='id')`,
 ]
-// FTS5 增量同步触发器（src/fts.ts）：UPDATE 用 OF 列清单收紧——views/likes 的自增高频写
-// 不得触发重建索引行；posts 的 title/summary/content 与 weibo 的 content 是仅有的索引列
-const SCHEMA_TRIGGERS = [
+/** posts_fts 的建表语句（换语料迁移要 DROP 后按这份重建，见 ensureSchema 的 searchTextSeeded 块） */
+export const POSTS_FTS_DDL =
+  "CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING fts5(title, summary, search_text, tokenize='trigram', content='posts', content_rowid='id')"
+/** posts_fts 的三个同步触发器（换语料迁移同样要重建；顺序固定 ins/del/upd） */
+export const POSTS_FTS_TRIGGERS = [
   `CREATE TRIGGER IF NOT EXISTS posts_fts_ins AFTER INSERT ON posts BEGIN
-    INSERT INTO posts_fts(rowid, title, summary, content) VALUES (new.id, new.title, new.summary, new.content);
+    INSERT INTO posts_fts(rowid, title, summary, search_text) VALUES (new.id, new.title, new.summary, new.search_text);
   END`,
   `CREATE TRIGGER IF NOT EXISTS posts_fts_del AFTER DELETE ON posts BEGIN
-    INSERT INTO posts_fts(posts_fts, rowid, title, summary, content) VALUES ('delete', old.id, old.title, old.summary, old.content);
+    INSERT INTO posts_fts(posts_fts, rowid, title, summary, search_text) VALUES ('delete', old.id, old.title, old.summary, old.search_text);
   END`,
-  `CREATE TRIGGER IF NOT EXISTS posts_fts_upd AFTER UPDATE OF title, summary, content ON posts BEGIN
-    INSERT INTO posts_fts(posts_fts, rowid, title, summary, content) VALUES ('delete', old.id, old.title, old.summary, old.content);
-    INSERT INTO posts_fts(rowid, title, summary, content) VALUES (new.id, new.title, new.summary, new.content);
+  `CREATE TRIGGER IF NOT EXISTS posts_fts_upd AFTER UPDATE OF title, summary, search_text ON posts BEGIN
+    INSERT INTO posts_fts(posts_fts, rowid, title, summary, search_text) VALUES ('delete', old.id, old.title, old.summary, old.search_text);
+    INSERT INTO posts_fts(rowid, title, summary, search_text) VALUES (new.id, new.title, new.summary, new.search_text);
   END`,
+]
+// FTS5 增量同步触发器（src/fts.ts）：UPDATE 用 OF 列清单收紧——views/likes 的自增高频写
+// 不得触发重建索引行；posts 的 title/summary/search_text 与 weibo 的 content 是仅有的索引列
+const SCHEMA_TRIGGERS = [
+  ...POSTS_FTS_TRIGGERS,
   `CREATE TRIGGER IF NOT EXISTS weibo_fts_ins AFTER INSERT ON weibo BEGIN
     INSERT INTO weibo_fts(rowid, content) VALUES (new.id, new.content);
   END`,
@@ -1403,6 +1420,46 @@ export async function ensureSchema(db: D1Database): Promise<void> {
       await db.prepare(ddl).run()
     } catch {
       /* 触发器已存在 */
+    }
+  }
+  // 搜索语料换血（2026-12 搜索污染事故）：旧 FTS 语料是 posts.content 原文，HTML 标签里的
+  // 图片文件名哈希（<img src="/images/u/btc/88401a255c06ef5b.png">）和微信外链参数
+  // （&mid=2649768401&）都被索引了——搜 "401" 命中 8 篇，7 篇读者可见文本里根本没这个词。
+  // 现在语料只有 search_text（正文纯文本，写入时算好）。这个块负责：存量回填 + 换虚表列名。
+  // 记账位 searchTextSeeded 保证只跑一次；失败不记账，下个冷启动重试。
+  const searchTextSeeded = await db.prepare("SELECT value FROM settings WHERE key = 'searchTextSeeded'").first<{ value: string }>()
+  if (!searchTextSeeded) {
+    try {
+      // 先摘掉旧触发器：回填的 UPDATE 不必再喂旧结构的索引（下面要整体 rebuild，白做一遍）
+      for (const name of ['posts_fts_ins', 'posts_fts_del', 'posts_fts_upd']) {
+        await db.prepare(`DROP TRIGGER IF EXISTS ${name}`).run()
+      }
+      // 按 id 游标分批回填（一次取全表正文会顶到内存上限），每行只处理一次
+      let lastId = 0
+      for (;;) {
+        const batch = await db
+          .prepare('SELECT id, content FROM posts WHERE id > ? ORDER BY id LIMIT 50')
+          .bind(lastId)
+          .all<{ id: number; content: string }>()
+        const rows = batch.results ?? []
+        if (!rows.length) break
+        await db.batch(
+          rows.map((r) => db.prepare('UPDATE posts SET search_text = ? WHERE id = ?').bind(plainText(r.content || ''), r.id))
+        )
+        lastId = rows[rows.length - 1].id
+        if (rows.length < 50) break
+      }
+      // 换列：external content 虚表的列名从 content 变 search_text，CREATE IF NOT EXISTS 改不了
+      // 已有表，只能删了按新定义重建（阴影表一并回收）
+      await db.prepare('DROP TABLE IF EXISTS posts_fts').run()
+      await db.prepare(POSTS_FTS_DDL).run()
+      for (const ddl of POSTS_FTS_TRIGGERS) await db.prepare(ddl).run()
+      await db.prepare("INSERT INTO posts_fts(posts_fts) VALUES('rebuild')").run()
+      await db
+        .prepare("INSERT INTO settings (key, value) VALUES ('searchTextSeeded', '1') ON CONFLICT(key) DO UPDATE SET value = '1'")
+        .run()
+    } catch {
+      /* 并发冷启动撞车、老库列还没补上等：不记账，下个冷启动重试；期间搜索走 LIKE（语料同样只认 search_text） */
     }
   }
   // FTS 全量重建记账（src/fts.ts）：external content 虚表建出来时倒排索引是空的，

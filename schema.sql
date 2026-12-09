@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS posts (
   old_slugs    TEXT    NOT NULL DEFAULT '[]', -- 历史 slug（B22，JSON 数组）：改 slug 后旧地址 301 到新地址，最多保留 20 个
   title        TEXT    NOT NULL,
   content      TEXT    NOT NULL DEFAULT '',
+  search_text  TEXT    NOT NULL DEFAULT '', -- 正文纯文本镜像（去 HTML 标签/属性）：搜索语料只认它，
+                                           -- 否则 <img src="...88401a.."> 的哈希、外链 UR 参数都会被搜到（src/fts.ts）
   summary      TEXT    NOT NULL DEFAULT '',
   cover        TEXT    NOT NULL DEFAULT '',
   tags         TEXT    NOT NULL DEFAULT '[]', -- JSON 数组，如 ["生活","Cloudflare"]

@@ -753,6 +753,9 @@ export async function finishBundleImport(env: Env, key: string): Promise<BundleR
   await setBundleImportState(db, { state: 'done', key, at: Date.now() })
   // 派生记账位重算：导入绕过了单条写入口，wbPubCount / onThisDay 快照按新库内容重建
   // （ftsCheckedAt 不用管：ftsSeeded 随包带回来时索引由触发器随 INSERT 重建，下个冷启动复核自会记账）
+  // searchTextSeeded 必须清掉：老包（导出时还没有 search_text 列）导进来，posts.search_text 全是空串，
+  // 触发器照旧把它当语料写进索引 → 正文关键词全搜不到。清记账位让 ensureSchema 下次冷启动重算并重建
+  await db.prepare("DELETE FROM settings WHERE key = 'searchTextSeeded'").run()
   await recountWeiboCount(db)
   await refreshOnThisDay(db).catch(() => {})
   await purgePageCache(db)
