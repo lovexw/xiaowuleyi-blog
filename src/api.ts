@@ -73,6 +73,7 @@ import {
   upsertInstalled,
 } from './pluginpkg'
 import { EMOJI_BASE, WECHAT_EMOJI } from './emoji'
+import { getAnnouncementById, listAnnouncements, parseAnnouncementPayload } from './announce'
 import { collectRoutes } from './collect'
 import { exportRoutes } from './export'
 import { adminExternalRoutes, externalRoutes, notifyAdminComment, telegramRoutes } from './external'
@@ -1303,6 +1304,73 @@ api.delete('/admin/links/:id', async (c) => {
   if (!id) return jsonError('友链不存在', 404)
   await c.env.DB.prepare('DELETE FROM friend_links WHERE id = ?').bind(id).run()
   // 删除改变公开 /links 页（审计 C3）→ 页面边缘缓存作废
+  c.executionCtx.waitUntil(purgePageCache(c.env.DB))
+  return c.json({ ok: true })
+})
+
+/* ---------------- 公告管理（长期公告 / 临时通知，机制在 src/announce.ts） ----------------
+ * 公告是「站点配置」层的小数据：全量读、整体写，没有分页也没有回收站——后台删除前会二次确认。
+ * 每次写库成功都要 purge 页面缓存：公告条是 SSR 进页面骨架的，不清副本访客最长 30 分钟看不到。
+ * 起止时间边界另有 X-Page-TTL 夹住边缘副本（pagecache.ts），这里不用额外处理。 */
+
+api.get('/admin/announcements', async (c) => {
+  // now 一并给前端：列表上的「展示中 / 未开始 / 已结束」用服务端时间判定，避免站长本机时钟偏差
+  return c.json({ items: await listAnnouncements(c.env.DB), now: Date.now() })
+})
+
+api.post('/admin/announcements', async (c) => {
+  const p = parseAnnouncementPayload(await c.req.json().catch(() => null))
+  if (!p.ok) return jsonError(p.error)
+  const v = p.value
+  const now = Date.now()
+  const res = await c.env.DB.prepare(
+    'INSERT INTO announcements (content, link_url, link_text, kind, level, status, starts_at, ends_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  )
+    .bind(v.content, v.link_url, v.link_text, v.kind, v.level, v.status, v.starts_at, v.ends_at, now, now)
+    .run()
+  c.executionCtx.waitUntil(purgePageCache(c.env.DB))
+  return c.json({ ok: true, announcement: await getAnnouncementById(c.env.DB, Number(res.meta.last_row_id)) })
+})
+
+api.put('/admin/announcements/:id', async (c) => {
+  const id = parseId(c.req.param('id'))
+  if (!id) return jsonError('公告不存在', 404)
+  const existing = await getAnnouncementById(c.env.DB, id)
+  if (!existing) return jsonError('公告不存在', 404)
+  const p = parseAnnouncementPayload(await c.req.json().catch(() => null))
+  if (!p.ok) return jsonError(p.error)
+  const v = p.value
+  await c.env.DB.prepare(
+    'UPDATE announcements SET content = ?, link_url = ?, link_text = ?, kind = ?, level = ?, status = ?, starts_at = ?, ends_at = ?, updated_at = ? WHERE id = ?'
+  )
+    .bind(v.content, v.link_url, v.link_text, v.kind, v.level, v.status, v.starts_at, v.ends_at, Date.now(), id)
+    .run()
+  c.executionCtx.waitUntil(purgePageCache(c.env.DB))
+  return c.json({ ok: true, announcement: await getAnnouncementById(c.env.DB, id) })
+})
+
+/** 启停：列表页一键切换（只动 status，不重发整份内容；updated_at 同步刷新，
+ *  读者浏览器的「已关闭」记忆随之失效——重新启用的公告会被关过的人重新看到） */
+api.post('/admin/announcements/:id/status', async (c) => {
+  const id = parseId(c.req.param('id'))
+  if (!id) return jsonError('公告不存在', 404)
+  const existing = await getAnnouncementById(c.env.DB, id)
+  if (!existing) return jsonError('公告不存在', 404)
+  const body = await c.req.json<{ status?: string }>().catch(() => null)
+  const status = body?.status === 'published' ? 'published' : body?.status === 'draft' ? 'draft' : ''
+  if (!status) return jsonError('状态值不对')
+  await c.env.DB.prepare('UPDATE announcements SET status = ?, updated_at = ? WHERE id = ?')
+    .bind(status, Date.now(), id)
+    .run()
+  c.executionCtx.waitUntil(purgePageCache(c.env.DB))
+  return c.json({ ok: true, announcement: await getAnnouncementById(c.env.DB, id) })
+})
+
+api.delete('/admin/announcements/:id', async (c) => {
+  const id = parseId(c.req.param('id'))
+  if (!id) return jsonError('公告不存在', 404)
+  // 公告没有回收站：删了就是删了（都是几十字的配置，重写比恢复快），后台有二次确认
+  await c.env.DB.prepare('DELETE FROM announcements WHERE id = ?').bind(id).run()
   c.executionCtx.waitUntil(purgePageCache(c.env.DB))
   return c.json({ ok: true })
 })

@@ -2,6 +2,7 @@ import { Hono, type Context } from 'hono'
 import { scheduledBackup } from './backup'
 import { runScheduledPublish } from './scheduler'
 import { api } from './api'
+import { announceBarFor, type AnnounceBar } from './announce'
 import { cleanBotPath, identifyBot, purgeBots, recordBot, shouldRecordBot } from './bots'
 import { siteClosedResponse } from './closed'
 import { clientIp, getCookie, getSessionUser, isSecureRequest, rateLimit } from './auth'
@@ -24,7 +25,7 @@ import { recountWeiboCount, refreshFootStats, refreshOnThisDay } from './db'
 import type { Env, SessionUser } from './types'
 import { fmtDate, siteVisibleCutoff, weiboVisibleCutoff } from './utils'
 
-const app = new Hono<{ Bindings: Env; Variables: { user: SessionUser | null } }>()
+const app = new Hono<{ Bindings: Env; Variables: { user: SessionUser | null; announce?: AnnounceBar } }>()
 
 // 外链中间页的 CSP（/go 路由专用）：无脚本需求，比前台更收紧——default-src 'none' 只留内联样式
 const CSP_GO = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -101,7 +102,22 @@ app.route('/api', api)
 
 /* ---------------- 公开页面（SSR + 主题渲染） ---------------- */
 /** 公开页 handler 的统一签名：RSS / sitemap 这类需要复用同一份上下文类型 */
-type PublicHandler = (c: Context<{ Bindings: Env; Variables: { user: SessionUser | null } }>) => Promise<Response>
+type PublicHandler = (c: Context<{ Bindings: Env; Variables: { user: SessionUser | null; announce?: AnnounceBar } }>) => Promise<Response>
+
+/* ---------------- 站内公告（src/announce.ts）：长期公告 + 临时通知 ----------------
+ * 公告条由页面骨架统一注入（pages.ts pageOpts 拼到 <body> 第一子元素），主题零改动。
+ * 只给「会渲染主题页壳」的公开路由取数据，注册位在 pageCacheMiddleware 之后——
+ * 边缘缓存命中时中间件根本不执行，也就不查库；/api、/admin、订阅源、.md 镜像、
+ * 404 都不挂（它们不走主题页壳）。公告写操作在 api.ts 里 purge 页面缓存，
+ * 起止时间边界另由 pageOpts 的 X-Page-TTL 夹住边缘副本有效期（见 announce.ts 文件头） */
+const ANNOUNCE_PATHS = ['/', '/tag/:tag', '/category/:slug', '/post/:slug', '/page/:slug', '/about', '/archives', '/guestbook', '/weibo', '/links', '/search']
+for (const path of ANNOUNCE_PATHS) {
+  app.use(path, async (c, next) => {
+    c.set('announce', await announceBarFor(c.env.DB, Date.now()))
+    await next()
+  })
+}
+
 // WordPress 风格订阅盲猜（/?feed=rss2 / rss / atom 等）：统一 302 到规范订阅地址
 // （须注册在 renderHome 之前——终点 handler 不调 next，后注册的中间件不会再被执行）
 app.get('/', async (c, next) => {

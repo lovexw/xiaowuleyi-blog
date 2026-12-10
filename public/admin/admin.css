@@ -761,6 +761,12 @@ input, textarea, select { font: inherit; color: inherit; }
 .cat-main { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .cat-name { font-weight: 600; font-size: 14px; }
 .cat-slug { font-size: 12px; color: var(--sub); word-break: break-all; }
+/* 公告列表：徽章后面跟一行内容摘要，超长单行截断（时间范围与链接在下一行） */
+.cat-name .an-text {
+  display: inline-block; max-width: 100%; vertical-align: bottom;
+  margin-left: 8px; font-weight: 400; color: var(--sub);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .fav-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .fav-preview {
   width: 32px; height: 32px; border-radius: 8px; object-fit: contain;

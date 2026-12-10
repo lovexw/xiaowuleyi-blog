@@ -858,6 +858,45 @@ try {
     await check('GET', '/api/admin/trash', 200, undefined, { notContains: '回收站链路文章', headers: tCookie.headers })
   }
 
+  // ── 站内公告链路（src/announce.ts）：未登录 401 → 新建临时通知 → 前台页面顶部 SSR 出现
+  // → 停用后立即消失（写库要 purge 页面缓存，不然访客最长 30 分钟看不到变化）→ 删除 ──
+  console.log('\n▸ 站内公告链路')
+  await check('GET', '/api/admin/announcements', 401)
+  const anCreate = await raw('POST', '/api/admin/announcements', {
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ content: '冒烟：今晚 22:00 维护，约 30 分钟', kind: 'temp', level: 'warn', status: 'published' }),
+  })
+  const anCreated = await anCreate.json().catch(() => null)
+  const anId = anCreated && anCreated.announcement && anCreated.announcement.id
+  results.push(['公告：新建临时通知', anCreate.status === 200 && !!anId])
+  console.log(`  ${anCreate.status === 200 && !!anId ? '✓' : '✗'} 公告：新建临时通知（id ${anId}）`)
+  if (anId) {
+    const anCookie = { headers: { Cookie: cookie } }
+    // 写库的 purge 走 waitUntil：给它一拍再断言页面，避免读到旧边缘副本（真机上同样只差几十毫秒）
+    await new Promise((r) => setTimeout(r, 300))
+    await check('GET', '/', 200, '冒烟：今晚 22:00 维护')
+    await check('GET', '/weibo', 200, 'xw-ann')
+    // 校验口径：非法链接与空内容都要 400（脏值不进库）
+    const anBad = await raw('POST', '/api/admin/announcements', {
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ content: 'x', link_url: 'javascript:alert(1)' }),
+    })
+    results.push(['公告：非法链接 400', anBad.status === 400])
+    console.log(`  ${anBad.status === 400 ? '✓' : '✗'} 公告：非法链接 400`)
+    const anOff = await raw('POST', `/api/admin/announcements/${anId}/status`, {
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ status: 'draft' }),
+    })
+    results.push(['公告：停用', anOff.status === 200])
+    console.log(`  ${anOff.status === 200 ? '✓' : '✗'} 公告：停用`)
+    await new Promise((r) => setTimeout(r, 300))
+    await check('GET', '/', 200, undefined, { notContains: '冒烟：今晚 22:00 维护' })
+    const anDel = await raw('DELETE', `/api/admin/announcements/${anId}`, anCookie)
+    results.push(['公告：删除', anDel.status === 200])
+    console.log(`  ${anDel.status === 200 ? '✓' : '✗'} 公告：删除`)
+    await check('GET', '/api/admin/announcements', 200, undefined, { notContains: '冒烟：今晚 22:00 维护', headers: anCookie.headers })
+  }
+
   // 误删守卫：对「存活」文章调单条彻底删除必须 404，且级联不得动它的评论。
   // 历史真 bug：级联 DELETE 缺 deleted_at IS NOT NULL 守卫——先删光存活文章的评论再回 404，
   // 接口报错但数据已丢。守卫正确时级联子查询匹配不到存活行，什么都不会发生

@@ -3350,6 +3350,59 @@
     })
   })()
 
+  /* ---------------- 站内公告的「关闭」记忆（服务端渲染进页面骨架，机制在 src/announce.ts） ----------------
+   * 公告条本身是 SSR 的（无 JS 也能看、不进页面缓存问题口径），这里只管读者点 × 的本地记忆：
+   * localStorage 存一份「id:updated_at」键表——站长改了内容 updated_at 就变，关过的人会重新看到新版。
+   * 存不进去（隐私加固浏览器）就退化成「关掉但下次刷新又出现」，不影响页面其它交互。 */
+  ;(function () {
+    var box = document.querySelector('.xw-ann')
+    if (!box) return
+    var KEY = 'xw-ann-closed'
+    var MAX = 30
+    var closed = []
+    try {
+      var parsed = JSON.parse(storeGet(KEY) || '[]')
+      if (parsed && typeof parsed.length === 'number') {
+        closed = parsed.filter(function (k) {
+          return typeof k === 'string'
+        }).slice(-MAX)
+      }
+    } catch (e) {
+      closed = []
+    }
+    function save() {
+      storeSet(KEY, JSON.stringify(closed.slice(-MAX)))
+    }
+    // 按 DOM 实际剩余条数重算：全关了就整条收起来（别留一条空白带）
+    function sync() {
+      var left = 0
+      var rows = box.querySelectorAll('[data-xw-ann]')
+      for (var i = 0; i < rows.length; i++) {
+        var row = rows[i]
+        if (closed.indexOf(row.getAttribute('data-xw-ann')) >= 0) {
+          row.style.display = 'none'
+          continue
+        }
+        if (row.style.display !== 'none') left++
+      }
+      if (!left) box.style.display = 'none'
+    }
+    var buttons = box.querySelectorAll('[data-xw-ann-close]')
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].addEventListener('click', function () {
+        var row = this.parentNode
+        var key = row && row.getAttribute('data-xw-ann')
+        if (key && closed.indexOf(key) < 0) {
+          closed.push(key)
+          save()
+        }
+        if (row) row.style.display = 'none'
+        sync()
+      })
+    }
+    if (closed.length) sync()
+  })()
+
   /* ---------------- 访客统计打点（后台「统计」页，服务端见 src/stats.ts） ----------------
    * 只上报匿名访客 id / 路径 / 标题 / 来源域名，不碰 Cookie 不存 IP；
    * 页面带 <meta name="xw-stats" content="off">（后台关闭采集）时完全不发请求 */

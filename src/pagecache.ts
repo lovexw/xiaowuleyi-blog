@@ -182,7 +182,11 @@ type AppEnv = { Bindings: Env; Variables: { user: SessionUser | null } }
 export function pageCacheMiddleware(): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const cache = sharedCache()
-    if (!cache) return next()
+    if (!cache) {
+      await next()
+      c.res.headers.delete('X-Page-TTL')
+      return
+    }
     const settings = await getSettings(c.env.DB)
     const key = pageCacheKeyFor({
       method: c.req.method,
@@ -191,7 +195,12 @@ export function pageCacheMiddleware(): MiddlewareHandler<AppEnv> {
       grayscale: settings.siteGrayscale === '1',
       epoch: settings[PAGE_CACHE_EPOCH_KEY] || '0',
     })
-    if (!key) return next()
+    if (!key) {
+      // 不可缓存的面（登录视角 / 灰度 / 非白名单）：不存副本，但内部 TTL 头同样不该外泄
+      await next()
+      c.res.headers.delete('X-Page-TTL')
+      return
+    }
 
     let hit: Response | undefined
     try {
@@ -211,11 +220,20 @@ export function pageCacheMiddleware(): MiddlewareHandler<AppEnv> {
 
     await next()
     const res = c.res
-    if (!isStorable(res)) return
+    if (!isStorable(res)) {
+      res.headers.delete('X-Page-TTL')
+      return
+    }
     try {
+      // 公告时间边界提示（pages.ts pageOpts 写的 X-Page-TTL，见 src/announce.ts 文件头）：
+      // 把这份副本的有效期夹到最近一次「公告到点出现 / 消失」之前，否则 22:00 的临时通知
+      // 可能被 21:40 生成的 30 分钟副本拖到 22:10 才出现。内部头，回浏览器前必须删掉。
+      const hint = parseInt(res.headers.get('X-Page-TTL') || '', 10)
+      const ttl = Number.isFinite(hint) && hint >= 30 && hint < PAGE_CACHE_TTL_S ? hint : PAGE_CACHE_TTL_S
+      res.headers.delete('X-Page-TTL')
       // 存边缘层的副本显式带 max-age（覆盖 SSR 的 no-cache）；浏览器拿到的原响应保持 no-cache
       const stored = res.clone()
-      stored.headers.set('Cache-Control', `public, max-age=${PAGE_CACHE_TTL_S}`)
+      stored.headers.set('Cache-Control', `public, max-age=${ttl}`)
       c.executionCtx.waitUntil(cache.put(key, stored).catch(() => {}))
       res.headers.set('X-Page-Cache', 'miss')
     } catch {

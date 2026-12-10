@@ -181,6 +181,25 @@ CREATE TABLE IF NOT EXISTS pages (
   deleted_at  INTEGER                                 -- 回收站：非 NULL = 已移入回收站（30 天后 cron 彻底清除，src/trash.ts）
 );
 
+-- 站内公告（src/announce.ts）：站点顶部那条公告带，长期公告 + 临时通知共用一张表。
+-- kind：long 长期常驻（低调灰调）/ temp 临时通知（暖色高亮，可设起止时间）；
+-- status：published 展示中 / draft 停用（后台「暂停」就是切它，不删数据）；
+-- starts_at / ends_at 是毫秒时间戳，0 = 立即生效 / 不自动结束。行数是个位数，
+-- 读侧每次渲染取全量（页面边缘缓存命中不落库），不建索引也不做分页。
+CREATE TABLE IF NOT EXISTS announcements (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  content    TEXT    NOT NULL DEFAULT '',            -- 纯文本，保留换行（渲染时 esc + <br>）
+  link_url   TEXT    NOT NULL DEFAULT '',            -- 可选「了解详情」链接：只放行 http(s) 与站内 / 开头
+  link_text  TEXT    NOT NULL DEFAULT '',            -- 链接文字，空 = 「查看详情」
+  kind       TEXT    NOT NULL DEFAULT 'temp',        -- long | temp
+  level      TEXT    NOT NULL DEFAULT 'info',        -- info 普通 | warn 重要（暖色提醒档）
+  status     TEXT    NOT NULL DEFAULT 'draft',       -- published | draft
+  starts_at  INTEGER NOT NULL DEFAULT 0,
+  ends_at    INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 -- Telegram 相册缓冲：一次多选会拆成多条消息（同一 media_group_id），
 -- 先逐条写入这里（图片已转存 R2），几秒没有新图后合并发布成一条微博并清空
 CREATE TABLE IF NOT EXISTS tg_buffer (

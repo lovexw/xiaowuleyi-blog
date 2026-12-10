@@ -62,6 +62,7 @@ export const BUNDLE_TABLES = [
   'tags',
   'uploads',
   'friend_links',
+  'announcements',
   'settings',
 ] as const
 

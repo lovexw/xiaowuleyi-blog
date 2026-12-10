@@ -1272,6 +1272,21 @@ const SCHEMA_TABLES = [
     updated_at  INTEGER NOT NULL,
     deleted_at  INTEGER
   )`,
+  // 站内公告（src/announce.ts）：长期公告 + 临时通知，前台顶部公告带。老库靠这里补建，
+  // 新库由 schema.sql 建；行数是个位数，读全量即可，无索引
+  `CREATE TABLE IF NOT EXISTS announcements (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    content    TEXT    NOT NULL DEFAULT '',
+    link_url   TEXT    NOT NULL DEFAULT '',
+    link_text  TEXT    NOT NULL DEFAULT '',
+    kind       TEXT    NOT NULL DEFAULT 'temp',
+    level      TEXT    NOT NULL DEFAULT 'info',
+    status     TEXT    NOT NULL DEFAULT 'draft',
+    starts_at  INTEGER NOT NULL DEFAULT 0,
+    ends_at    INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
   // 访客统计日志（src/stats.ts）：只存匿名 vid 与来源域名，不进备份，保留 180 天
   `CREATE TABLE IF NOT EXISTS visit_log (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,

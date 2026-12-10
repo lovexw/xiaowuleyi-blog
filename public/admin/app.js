@@ -179,6 +179,7 @@ const I = {
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3 1a7 7 0 0 0-2-1.2L14.2 3h-4l-.4 2.7a7 7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2.4l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 2 1.2l.4 2.7h4l.4-2.7a7 7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5c.06-.4.1-.8.1-1.2z"/></svg>',
   palette: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21a9 9 0 1 1 9-9c0 2.2-1.6 3.4-3.5 3.4h-1.7a1.9 1.9 0 0 0-1.4 3.2c.5.6.3 2.4-2.4 2.4z"/><circle cx="7.6" cy="11.8" r="1"/><circle cx="10.4" cy="7.6" r="1"/><circle cx="15.2" cy="7.9" r="1"/></svg>',
   plug: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v4M15 3v4"/><path d="M6.5 7h11v3.5a5.5 5.5 0 0 1-11 0V7z"/><path d="M12 16v5"/></svg>',
+  bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 9a6 6 0 1 0-12 0c0 5-2 6-2 6h16s-2-1-2-6"/><path d="M10.5 20a2 2 0 0 0 3 0"/></svg>',
   more: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="7.5" cy="7.5" r="1.7"/><circle cx="16.5" cy="7.5" r="1.7"/><circle cx="7.5" cy="16.5" r="1.7"/><circle cx="16.5" cy="16.5" r="1.7"/></svg>',
   fold: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg>',
 }
@@ -205,6 +206,7 @@ const MENU = [
   { id: 'stats', href: '#/stats', label: '统计', icon: 'chart', adminOnly: true, more: true },
   { id: 'pages', href: '#/pages', label: '页面', icon: 'page', more: true },
   { id: 'links', href: '#/links', label: '友链', icon: 'link', badge: () => state.pendingLinks || 0, more: true },
+  { id: 'announce', href: '#/announce', label: '公告', icon: 'bell', more: true },
   { id: 'appearance', href: '#/appearance', label: '皮肤', icon: 'palette', adminOnly: true, more: true },
   { id: 'plugins', href: '#/plugins', label: '插件', icon: 'plug', adminOnly: true, more: true },
   { id: 'trash', href: '#/trash', label: '回收站', icon: 'trash', adminOnly: true, more: true },
@@ -1956,6 +1958,171 @@ function pageModal(page) {
       toast('已保存')
       m.close()
       navigate() // 操作后重渲染当前路由（经 navigate 守卫，用户已切页时不拽回）
+    } catch (e) {
+      toast(e.message, true)
+      btn.disabled = false
+    }
+  })
+}
+
+/* ---------------- 公告（长期公告 / 临时通知，服务端 src/announce.ts） ----------------
+ * 公告条是 SSR 进页面骨架的（两套主题、八个页面零改动），后台只管数据：
+ * - 长期公告：常驻顶部、灰调低调，适合投稿须知 / 转载授权这类一直都在的说明；
+ * - 临时通知：可设起止时间，到点自动出现 / 消失，暖色高亮，适合「今晚维护」。
+ * 读者能逐条点 × 关闭（记忆在本机 localStorage，改了内容会重新出现）。 */
+const ANNOUNCE_KIND_LABEL = { long: '长期公告', temp: '临时通知' }
+
+/** 列表状态：用服务端 now 判定（避免站长本机时钟偏差把「未开始」看成「展示中」） */
+function announceStateOf(a, now) {
+  if (a.status !== 'published') return { label: '已停用', cls: 'chip-gray' }
+  if (a.starts_at && a.starts_at > now) return { label: '未开始', cls: 'chip-warn' }
+  if (a.ends_at && a.ends_at <= now) return { label: '已结束', cls: 'chip-gray' }
+  return { label: '展示中', cls: 'chip-green' }
+}
+
+/** 时间范围一句话：立即 / 到某时结束 / 长期有效 */
+function announceRangeText(a) {
+  if (a.ends_at) return `${a.starts_at ? fmtDateTime(a.starts_at) : '立即'} → ${fmtDateTime(a.ends_at)}`
+  if (a.kind === 'long') return a.starts_at ? `${fmtDateTime(a.starts_at)} 起 · 长期展示` : '长期展示'
+  return `${a.starts_at ? fmtDateTime(a.starts_at) + ' 起' : '立即'} · 不自动结束`
+}
+
+async function viewAnnounce() {
+  let d
+  try {
+    d = await api('/admin/announcements')
+  } catch (e) {
+    return handleApiErr(e)
+  }
+  const rows = d.items
+    .map((a) => {
+      const st = announceStateOf(a, d.now)
+      const link = a.link_url
+        ? ` · <a href="${esc(a.link_url)}" target="_blank" rel="noopener noreferrer">${esc(a.link_text || '查看详情')}</a>`
+        : ''
+      return `<div class="cat-row" data-id="${a.id}">
+      <div class="cat-main">
+        <span class="cat-name"><span class="chip ${a.kind === 'long' ? 'chip-gray' : 'chip-warn'}">${ANNOUNCE_KIND_LABEL[a.kind] || '临时通知'}</span><span class="chip ${st.cls}" style="margin-left:6px;">${st.label}</span><span class="an-text">${esc(a.content.replace(/\s*\n+\s*/g, ' '))}</span></span>
+        <span class="cat-slug">${esc(announceRangeText(a))}${link}</span>
+      </div>
+      <div class="post-ops">
+        <button class="btn btn-ghost btn-sm" data-act="edit">编辑</button>
+        <button class="btn btn-ghost btn-sm" data-act="toggle">${a.status === 'published' ? '停用' : '启用'}</button>
+        <button class="btn btn-ghost btn-sm btn-danger" data-act="del">删除</button>
+      </div>
+    </div>`
+    })
+    .join('')
+
+  await shellView(
+    'announce',
+    `<div class="page-head"><div><div class="page-title">公告</div><div class="page-sub">站点顶部那条公告带：长期公告常驻，临时通知可设起止时间，读者能逐条关闭</div></div>
+      <button class="btn btn-primary" id="an-add">新建公告</button></div>
+    <div class="panel">${rows || '<div class="empty-box">还没有公告。<br>长期的一直挂着（投稿须知、转载授权），临时的到点自动消失（今晚维护）。</div>'}</div>
+    <p class="page-sub" style="margin-top:-4px;">小字：同一页最多展示 3 条，临时通知优先；起止时间按本机时区填写，到点后最多约 1 分钟生效。</p>`
+  )
+
+  document.getElementById('an-add').addEventListener('click', () => announceModal(null))
+
+  $app.querySelectorAll('.cat-row').forEach((row) => {
+    const id = Number(row.dataset.id)
+    const a = d.items.find((x) => x.id === id)
+    row.querySelector('[data-act=edit]').addEventListener('click', () => announceModal(a))
+    row.querySelector('[data-act=toggle]').addEventListener('click', async () => {
+      try {
+        await api(`/admin/announcements/${id}/status`, {
+          method: 'POST',
+          body: { status: a.status === 'published' ? 'draft' : 'published' },
+        })
+        toast(a.status === 'published' ? '已停用，前台立即隐藏' : '已启用')
+        navigate()
+      } catch (e) {
+        toast(e.message, true)
+      }
+    })
+    row.querySelector('[data-act=del]').addEventListener('click', async () => {
+      if (!(await confirmBox('删除这条公告？前台立即消失，且无法恢复。'))) return
+      try {
+        await api(`/admin/announcements/${id}`, { method: 'DELETE' })
+        toast('已删除')
+        navigate()
+      } catch (e) {
+        toast(e.message, true)
+      }
+    })
+  })
+}
+
+/** 新建 / 编辑公告弹窗（公告管理的唯一写入口） */
+function announceModal(a) {
+  const isNew = !a
+  // datetime-local 值 ↔ 毫秒：按本机时区换算（与编辑器「定时发布」同口径）
+  const toLocalInput = (ts) => {
+    if (!ts) return ''
+    const dt = new Date(ts)
+    const p = (n) => String(n).padStart(2, '0')
+    return `${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())}T${p(dt.getHours())}:${p(dt.getMinutes())}`
+  }
+  const m = modal(`<div class="modal-head"><span>${isNew ? '新建公告' : '编辑公告'}</span><button class="modal-close" data-close>×</button></div>
+    <div class="modal-body">
+      <label class="auth-field"><label>内容（最多 300 字，换行会保留）</label>
+        <textarea class="textarea" id="an-content" rows="4" maxlength="300" placeholder="例如：本站图片均为原创，转载请注明出处。">${esc(a?.content || '')}</textarea></label>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:12px;">
+        <div class="form-item" style="min-width:150px;"><label>类型</label>
+          <select class="input" id="an-kind"><option value="temp">临时通知</option><option value="long">长期公告</option></select></div>
+        <div class="form-item" style="min-width:150px;"><label>级别</label>
+          <select class="input" id="an-level"><option value="info">普通</option><option value="warn">重要（暖色提醒）</option></select></div>
+      </div>
+      <p class="page-sub" style="margin:-6px 0 10px;">临时通知按起止时间自动出现 / 消失；长期公告常驻顶部，适合投稿须知、转载授权这类说明。</p>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;">
+        <div class="form-item" style="min-width:170px;"><label>开始时间（留空 = 立即）</label>
+          <input class="input" type="datetime-local" id="an-start" value="${esc(toLocalInput(a?.starts_at))}"></div>
+        <div class="form-item" style="min-width:170px;"><label>结束时间（留空 = 不自动结束）</label>
+          <input class="input" type="datetime-local" id="an-end" value="${esc(toLocalInput(a?.ends_at))}"></div>
+      </div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;">
+        <div class="form-item" style="flex:2;min-width:220px;"><label>详情链接（可选）</label>
+          <input class="input" id="an-url" value="${esc(a?.link_url || '')}" placeholder="https://… 或 /about（只收 http(s) 与站内地址）"></div>
+        <div class="form-item" style="min-width:140px;"><label>链接文字（可选）</label>
+          <input class="input" id="an-urltext" maxlength="30" value="${esc(a?.link_text || '')}" placeholder="查看详情"></div>
+      </div>
+      <div class="switch-row" style="margin-top:4px;">
+        <div><div class="switch-label">启用</div><div class="switch-sub">关闭则保存为停用，前台不展示（时间到了也不会冒出来）</div></div>
+        <label class="switch"><input type="checkbox" id="an-status" ${isNew || a.status === 'published' ? 'checked' : ''}><span class="track"></span></label>
+      </div>
+    </div>
+    <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn btn-primary" id="an-save">保存</button></div>`)
+  m.mask.querySelector('#an-kind').value = a?.kind === 'long' ? 'long' : 'temp'
+  m.mask.querySelector('#an-level').value = a?.level === 'warn' ? 'warn' : 'info'
+  m.mask.querySelector('#an-save').addEventListener('click', async () => {
+    const btn = m.mask.querySelector('#an-save')
+    const content = m.mask.querySelector('#an-content').value.trim()
+    if (!content) {
+      toast('公告内容不能为空', true)
+      return
+    }
+    const tsOf = (v) => {
+      if (!v) return 0
+      const n = new Date(v).getTime()
+      return Number.isFinite(n) ? n : 0
+    }
+    const body = {
+      content,
+      kind: m.mask.querySelector('#an-kind').value,
+      level: m.mask.querySelector('#an-level').value,
+      link_url: m.mask.querySelector('#an-url').value.trim(),
+      link_text: m.mask.querySelector('#an-urltext').value.trim(),
+      starts_at: tsOf(m.mask.querySelector('#an-start').value),
+      ends_at: tsOf(m.mask.querySelector('#an-end').value),
+      status: m.mask.querySelector('#an-status').checked ? 'published' : 'draft',
+    }
+    btn.disabled = true
+    try {
+      if (isNew) await api('/admin/announcements', { method: 'POST', body })
+      else await api(`/admin/announcements/${a.id}`, { method: 'PUT', body })
+      toast('已保存')
+      m.close()
+      navigate()
     } catch (e) {
       toast(e.message, true)
       btn.disabled = false
@@ -4467,6 +4634,7 @@ async function navigate() {
     else if (name === 'posts') await viewPosts()
     else if (name === 'weibo') await viewWeibo()
     else if (name === 'links') await viewLinks()
+    else if (name === 'announce') await viewAnnounce()
     else if (name === 'pages') await viewPages()
     else if (name === 'trash') await viewTrash()
     else if (name === 'comments') await viewComments()

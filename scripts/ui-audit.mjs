@@ -141,7 +141,7 @@ check('登录后进入主界面', (shellLen.val || 0) > 5000, `#app ${shellLen.v
 
 // 3. 遍历全部路由：每页渲染出内容且不产生新错误
 const ROUTES = ['#/', '#/posts', '#/weibo', '#/comments', '#/media', '#/settings', '#/stats',
-  '#/pages', '#/links', '#/appearance', '#/plugins', '#/trash', '#/editor/new', '#/posts?view=cats']
+  '#/pages', '#/links', '#/announce', '#/appearance', '#/plugins', '#/trash', '#/editor/new', '#/posts?view=cats']
 
 for (const route of ROUTES) {
   label = route

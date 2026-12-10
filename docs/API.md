@@ -237,6 +237,23 @@ AI 可获取面（`src/llms.ts`，`text/plain; charset=utf-8`，`public, max-age
 
 `name` ≤ 40 字；`url` 自动补全 `https://` 并规整；`description` ≤ 120 字；`icon` 只接受站内 `/images/` 与 `http(s)` 外链（防 `javascript:` 注入），留空前台用站名首字图标；服务端抓取图标时仅收 ICO/PNG/JPG/WebP/GIF、单文件 ≤ 300KB、超时 6 秒。
 
+### 公告（长期公告 / 临时通知）
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/admin/announcements` | 列表（全量，新建在前；附 `now` 服务端时间，前端据此判「展示中 / 未开始 / 已结束」） |
+| POST | `/api/admin/announcements` | 新建 |
+| PUT | `/api/admin/announcements/:id` | 编辑（整体覆盖） |
+| POST | `/api/admin/announcements/:id/status` | Body `{status: "published"\|"draft"}`，启用 / 停用 |
+| DELETE | `/api/admin/announcements/:id` | 删除（公告没有回收站，不可恢复） |
+
+```json
+{ "content": "今晚 22:00 维护，预计 30 分钟", "kind": "temp | long", "level": "info | warn",
+  "status": "published | draft", "starts_at": 0, "ends_at": 0,
+  "link_url": "https://… 或 /about", "link_text": "查看详情" }
+```
+
+`content` ≤ 300 字（纯文本，换行保留）；`kind=long` 长期公告常驻顶部（灰调），`kind=temp` 临时通知暖色高亮、可按时间自动出现 / 消失；`level=warn` 是「重要提醒」配色；`starts_at` / `ends_at` 为毫秒时间戳，`0` = 立即生效 / 不自动结束（`ends_at` 必须晚于 `starts_at`）；`link_url` 只收 `http(s)` 与站内 `/` 开头地址，`link_text` ≤ 30 字、留空用「查看详情」。未传 `status` 一律落 `draft`（直连接口不会误发到前台）。前台同一页最多展示 3 条，临时通知优先；公告条是 SSR 进页面骨架的（`<body>` 第一个子元素），每次写库都会自动清理页面边缘缓存。
+
 ### 分类
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |

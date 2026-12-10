@@ -71,14 +71,28 @@ import { packMatrix, qrMatrix } from './qrcode'
 import { clampInt, esc, excerpt, siteVisibleCutoff, weiboVisibleCutoff } from './utils'
 import { analyticsOrigin, breadcrumbJsonLd, contentSignalValue, isSpeculativeRequest, readAiPolicy } from './seo'
 import { needsFontSrc } from './skinpack'
+import { ANNOUNCE_CSS, type AnnounceBar } from './announce'
 
-type C = Context<{ Bindings: Env; Variables: { user: SessionUser | null } }>
+type C = Context<{ Bindings: Env; Variables: { user: SessionUser | null; announce?: AnnounceBar } }>
 
-/** 全站 noindex 开关（settings.siteNoindex，2026-10 SEO 审计）：空白模板站 / 演示性镜像 /
- *  临时预览实例不想进搜索引擎索引时，后台「设置 → 站点状态」一键关收录——页面照常可访问，
- *  robots.txt 同步整站 Disallow（src/seo.ts buildRobotsTxt 同口径）。 */
+/**
+ * 公开页外壳公共件：全站 noindex 开关 + 顶部公告条。
+ *
+ * noindex（settings.siteNoindex，2026-10 SEO 审计）：空白模板站 / 演示性镜像 / 临时预览实例
+ * 不想进搜索引擎索引时，后台「站点设置」一键关收录——页面照常可访问，robots.txt 同步整站
+ * Disallow（src/seo.ts buildRobotsTxt 同口径）。
+ *
+ * 公告条由 index.ts 的同名中间件预先取好挂在 c 上（每次渲染一次小查询；边缘缓存命中时
+ * 中间件不执行、也不查库），这里拼到 `body` 最前面 = `<body>` 第一子元素：主题与八个页面
+ * 零改动，换主题也不会丢。真有可见公告时才追加 ANNOUNCE_CSS（无公告字节级不变）；
+ * TTL 提示与「有没有公告」无关——未开始的通知同样不能让边缘副本活过它的开始时间，
+ * 由 pagecache.ts 用它当副本 max-age。
+ */
 function pageOpts(c: C, o: Parameters<typeof page>[0]): Parameters<typeof page>[0] {
-  return o.settings.siteNoindex === '1' ? { ...o, noindex: true } : o
+  const ann = c.get('announce')
+  if (ann?.ttl) c.header('X-Page-TTL', String(ann.ttl))
+  const withAnn = ann?.html ? { ...o, body: ann.html + o.body, css: o.css + ANNOUNCE_CSS } : o
+  return withAnn.settings.siteNoindex === '1' ? { ...withAnn, noindex: true } : withAnn
 }
 
 /**

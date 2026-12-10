@@ -27,6 +27,7 @@ const BACKUP_TABLES = [
   'tags',
   'uploads',
   'friend_links',
+  'announcements',
   'settings',
 ]
 const TABLE_ROW_LIMIT = 100_000
