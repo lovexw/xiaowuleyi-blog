@@ -58,9 +58,13 @@ const CACHEABLE_PAGE_RE =
  * 可缓存的订阅源与公开只读 API（P0-2 扩面）：URL 规整、匿名千人一面。
  * RSS 别名清单与 index.ts 的 RSS_ALIASES 镜像（订阅器盲猜路径同样高频，一并吃缓存）。
  * /llms.txt 与 /llms-full.txt（B28 AI 索引导读）匿名千人一面，AI 爬虫高频试探，一并吃缓存。
+ * /api/public/search-suggest（2026-12）：搜索框每敲一个字就发一发，是唯一「同一访客高频回源」
+ * 的读接口。响应只由 q 决定、不含任何身份信息，q 已在 normalizeCacheParam 里按服务端同款
+ * trim+slice(0,60) 归一，键空间有界；有效期取响应自己声明的 30 秒（见下方 declared max-age），
+ * 过期就回源，联想本来就不需要更实时。
  */
 const CACHEABLE_DATA_RE =
-  /^(\/rss\.xml|\/rss|\/rss\/|\/feed|\/feed\/|\/feed\.xml|\/feed\/rss\.xml|\/feed\/rss|\/atom|\/atom\/|\/atom\.xml|\/index\.xml|\/feeds\/posts\/default|\/feed\.json|\/sitemap\.xml|\/llms\.txt|\/llms-full\.txt|\/api\/public\/weibo|\/api\/public\/posts)$/
+  /^(\/rss\.xml|\/rss|\/rss\/|\/feed|\/feed\/|\/feed\.xml|\/feed\/rss\.xml|\/feed\/rss|\/atom|\/atom\/|\/atom\.xml|\/index\.xml|\/feeds\/posts\/default|\/feed\.json|\/sitemap\.xml|\/llms\.txt|\/llms-full\.txt|\/api\/public\/weibo|\/api\/public\/posts|\/api\/public\/search-suggest)$/
 
 /** 列表排序白名单（render.ts HOME_SORTS 的 key + 搜索页的 SearchSort）：random 每次现生成 seed，绝不缓存。
  *  `time` 是搜索页的第二档（相关度/时间）：**必须进白名单**，否则 /search?q=x&sort=time 会被规范化成
@@ -169,6 +173,25 @@ export function pageCacheKeyFor(input: {
 /** 可回填判据：200 + 无 Set-Cookie + 内容类型是页面/订阅源/JSON API（重定向 / 404 / 报错页不缓存） */
 const STORABLE_TYPE_RE = /text\/html|application\/json|application\/rss\+xml|application\/xml|text\/xml/
 
+/**
+ * 边缘副本的有效期（纯函数，tests 直接导入）：默认 30 分钟，被两个更硬的上限夹住——
+ *  - `X-Page-TTL`：公告到点出现 / 消失的时刻（src/announce.ts 写，pages.ts 透传），
+ *    否则 22:00 的临时通知会被 21:40 生成的 30 分钟副本拖到 22:10 才出现；
+ *  - 响应自己声明的 `max-age`：边缘副本不能活得比源站承诺的更久。
+ *    页面恒为 no-cache（解析不出 max-age，不受影响），但 /api/public/search-suggest 这类
+ *    只给 30 秒的接口若被统一按 30 分钟存，读者会拿到过期联想。
+ */
+export function storedTtlSeconds(headers: Headers): number {
+  const hint = parseInt(headers.get('X-Page-TTL') || '', 10)
+  let ttl = Number.isFinite(hint) && hint >= 30 && hint < PAGE_CACHE_TTL_S ? hint : PAGE_CACHE_TTL_S
+  const declared = /(?:^|,)\s*max-age\s*=\s*(\d+)/i.exec(headers.get('cache-control') || '')
+  if (declared) {
+    const n = parseInt(declared[1], 10)
+    if (Number.isFinite(n) && n > 0 && n < ttl) ttl = n
+  }
+  return ttl
+}
+
 function isStorable(res: Response): boolean {
   if (res.status !== 200) return false
   if (res.headers.has('set-cookie')) return false
@@ -225,11 +248,8 @@ export function pageCacheMiddleware(): MiddlewareHandler<AppEnv> {
       return
     }
     try {
-      // 公告时间边界提示（pages.ts pageOpts 写的 X-Page-TTL，见 src/announce.ts 文件头）：
-      // 把这份副本的有效期夹到最近一次「公告到点出现 / 消失」之前，否则 22:00 的临时通知
-      // 可能被 21:40 生成的 30 分钟副本拖到 22:10 才出现。内部头，回浏览器前必须删掉。
-      const hint = parseInt(res.headers.get('X-Page-TTL') || '', 10)
-      const ttl = Number.isFinite(hint) && hint >= 30 && hint < PAGE_CACHE_TTL_S ? hint : PAGE_CACHE_TTL_S
+      // 有效期：默认 30 分钟，被公告时间边界与响应自身的 max-age 夹住（判据与理由见 storedTtlSeconds）
+      const ttl = storedTtlSeconds(res.headers)
       res.headers.delete('X-Page-TTL')
       // 存边缘层的副本显式带 max-age（覆盖 SSR 的 no-cache）；浏览器拿到的原响应保持 no-cache
       const stored = res.clone()

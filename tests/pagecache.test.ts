@@ -209,3 +209,41 @@ test('isImageStorable：只回填 200 的图片/视频，404 与带 Set-Cookie �
   assert.ok(!isImageStorable(img({ type: 'application/octet-stream' })), '无 contentType 兜底不回填')
   assert.ok(!isImageStorable(img({ type: 'text/html' })), 'HTML 不回填')
 })
+
+/* ---------------- 搜索联想进边缘缓存（2026-12-12） ---------------- */
+
+test('pageCacheKeyFor：搜索联想可缓存，键按 q 归一（每敲一个字一发，唯一的高频回源读接口）', () => {
+  const k = keyOf({ url: 'https://x.test/api/public/search-suggest?q=%E6%AF%94%E7%89%B9' })
+  assert.ok(k && k.includes('q='), '联想接口必须可缓存')
+  // q 的归一与服务端同款 trim + slice(0,60)：等价写法落同一个键，键空间有界
+  assert.equal(
+    keyOf({ url: 'https://x.test/api/public/search-suggest?q=%20%E6%AF%94%E7%89%B9%20' }),
+    keyOf({ url: 'https://x.test/api/public/search-suggest?q=%E6%AF%94%E7%89%B9' }),
+    '首尾空白不影响键'
+  )
+  // 带 Cookie 的视角（管理员/会员）照旧不进缓存
+  assert.equal(keyOf({ url: 'https://x.test/api/public/search-suggest?q=x', cookie: `${SESSION}=abc` }), null)
+  // 未知参数仍然回源，防止拿联想接口的名义把任意 query 塞进缓存
+  assert.equal(keyOf({ url: 'https://x.test/api/public/search-suggest?q=x&evil=1' }), null)
+})
+
+test('storedTtlSeconds：默认 30 分钟，被 X-Page-TTL 与响应自身 max-age 夹住', async () => {
+  const { storedTtlSeconds, PAGE_CACHE_TTL_S } = await import('../src/pagecache.ts')
+  const h = (init: Record<string, string> = {}) => new Headers(init)
+  // 页面恒为 no-cache：解析不出 max-age，按默认 30 分钟
+  assert.equal(storedTtlSeconds(h({ 'cache-control': 'no-cache' })), PAGE_CACHE_TTL_S)
+  assert.equal(storedTtlSeconds(h()), PAGE_CACHE_TTL_S)
+  // 公告时间边界更近时听公告的（22:00 的临时通知不能被 30 分钟副本拖住）
+  assert.equal(storedTtlSeconds(h({ 'x-page-ttl': '60' })), 60)
+  // 低于 30 / 超过默认值的提示都不认（地板 30 秒是公告侧语义，封顶是 PAGE_CACHE_TTL_S）
+  assert.equal(storedTtlSeconds(h({ 'x-page-ttl': '10' })), PAGE_CACHE_TTL_S)
+  assert.equal(storedTtlSeconds(h({ 'x-page-ttl': '9999' })), PAGE_CACHE_TTL_S)
+  // 响应自己声明的 max-age 更短时听它的（/api/public/search-suggest 给 30 秒）
+  assert.equal(storedTtlSeconds(h({ 'cache-control': 'public, max-age=30' })), 30)
+  // 两者同时在场取更短的那个
+  assert.equal(storedTtlSeconds(h({ 'cache-control': 'public, max-age=300', 'x-page-ttl': '60' })), 60)
+  // 比默认值更长的 max-age 不放大副本寿命
+  assert.equal(storedTtlSeconds(h({ 'cache-control': 'public, max-age=86400' })), PAGE_CACHE_TTL_S)
+  // max-age=0 忽略（no-store 语义由上游决定，不在这里把副本变成 0 秒）
+  assert.equal(storedTtlSeconds(h({ 'cache-control': 'public, max-age=0' })), PAGE_CACHE_TTL_S)
+})

@@ -91,3 +91,33 @@ test('mediaDeleteKeys：原图展开全部变体槽位；变体 key 幂等回原
   // 多 key 去重
   assert.equal(new Set(mediaDeleteKeys(['u/a.jpg', 'u/a.jpg@480.webp'])).size, 4)
 })
+
+// ── 微博宫格：同一批图在列表/搜索页也要按变体取（2026-12-12），
+//    判据与 responsiveContentImages 一致：src 恒留原图（大图查看读 src），只有真有变体的才加 srcset ──
+
+test('weiboImageGrid：站内图补 srcset/sizes，src 仍是原图，空图返回空串', async () => {
+  const { weiboImageGrid } = await import('../src/render.ts')
+  assert.equal(weiboImageGrid([]), '')
+  const one = weiboImageGrid(['/images/u/202610/a.jpg'])
+  assert.match(one, /class="wb-imgs wb-imgs-1"/)
+  assert.match(one, /src="\/images\/u\/202610\/a\.jpg"/)
+  assert.match(one, /srcset="\/images\/u\/202610\/a\.jpg@480\.webp 480w, \/images\/u\/202610\/a\.jpg@960\.webp 960w"/)
+  assert.match(one, /sizes="\(max-width: 780px\) 100vw, 720px"/)
+  assert.match(one, /loading="lazy"/)
+  assert.match(one, /decoding="async"/)
+  // 2 张走两列、3 张走三列，sizes 跟着列数收窄
+  assert.match(weiboImageGrid(['/images/u/a.jpg', '/images/u/b.jpg']), /sizes="\(max-width: 780px\) 50vw, 360px"/)
+  assert.match(weiboImageGrid(['/images/u/a.jpg', '/images/u/b.jpg', '/images/u/c.jpg']), /sizes="\(max-width: 780px\) 33vw, 240px"/)
+  assert.match(weiboImageGrid(['/images/u/a.jpg', '/images/u/b.jpg', '/images/u/c.jpg']), /wb-imgs-3/)
+})
+
+test('weiboImageGrid：gif/svg 与外链没有变体，不补 srcset（补了就是 404 死链）', async () => {
+  const { weiboImageGrid } = await import('../src/render.ts')
+  const gif = weiboImageGrid(['/images/u/btc/abc.gif'])
+  assert.doesNotMatch(gif, /srcset=/)
+  assert.match(gif, /src="\/images\/u\/btc\/abc\.gif"/)
+  const svg = weiboImageGrid(['/images/u/logo.svg'])
+  assert.doesNotMatch(svg, /srcset=/)
+  const ext = weiboImageGrid(['https://cdn.example.com/a.jpg'])
+  assert.doesNotMatch(ext, /srcset=/)
+})

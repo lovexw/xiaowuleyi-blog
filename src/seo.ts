@@ -346,11 +346,16 @@ export function buildRobotsTxt(settings: SettingsMap, origin: string): string {
 /* ---------------- 五、Speculation Rules 预取声明（B24） ---------------- */
 
 /**
- * 同源链接的预渲染声明（moderate：悬停约 200ms 即预渲染，pointerdown 前就把下一页拉好；
- * 2026-10-14 从 conservative 提档——配合页面边缘缓存，悬停预渲染命中的是边缘副本，
- * 回源成本已被缓存吸收，对跨境访客的「点开即现」收益明显。admin/会员等登录视角预渲染
- * 会走真实 SSR，属单人流量可接受）。排除后台 / 开放 API / 外链中间页 / XML 与 JSON
- * 订阅端点，排除新窗口与 nofollow 链接。老浏览器不认这个 script 类型，静默忽略（纯增强）。
+ * 同源链接的预渲染声明。eagerness 用 conservative：pointerdown（按下的那一刻）才预渲染，
+ * 松手前基本已就绪，观感与 moderate 的「点开即现」几乎一样。
+ *
+ * 2026-12-12 从 moderate 退回：moderate 是「悬停 200ms 就整页预渲染」，列表页/搜索结果页
+ * 动一下鼠标划过 5 条链接就等于预渲染 5 个整页（每页含十几张封面 + 149 KB 的 site.js）。
+ * 跨境或丢包链路上，这些后台请求会把连接池占满，读者体感是「搜完一次之后整站都卡」——
+ * 正是当时排查到的现象（源站 6ms、CF 边缘 HIT，用户侧仍要几十秒）。预取本该是锦上添花，
+ * 不该和「读者正在看的那一页」抢带宽，何况页面本身已有边缘缓存，点击后回源也就几十毫秒。
+ * 排除后台 / 开放 API / 外链中间页 / XML 与 JSON 订阅端点，排除新窗口与 nofollow 链接。
+ * 老浏览器不认这个 script 类型，静默忽略（纯增强）。
  */
 export const SPECULATION_RULES: Record<string, unknown> = {
   prerender: [
@@ -368,7 +373,7 @@ export const SPECULATION_RULES: Record<string, unknown> = {
           { not: { selector_matches: '[rel~=nofollow]' } },
         ],
       },
-      eagerness: 'moderate',
+      eagerness: 'conservative',
     },
   ],
 }

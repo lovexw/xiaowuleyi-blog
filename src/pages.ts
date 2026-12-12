@@ -102,16 +102,28 @@ function pageOpts(c: C, o: Parameters<typeof page>[0]): Parameters<typeof page>[
  *  ② Speculation Rules 预取声明：内联 <script type="speculationrules"> 同样受 script-src 约束，需
  *     'inline-speculation-rules' 关键词（MDN「script type=speculationrules」节）。不认该关键词的
  *     浏览器按未知源忽略、内联脚本照旧被拦——只开这一扇窗，不放宽任何其它内联脚本。
+ *
+ * 另有一条与站点配置无关的固定放行：**Cloudflare Web Analytics**（CF_INSIGHTS_*）。
+ * 站点上了 CF 橙云后，CF 会给每个 HTML 响应注入自己的 beacon.min.js，绕不过
+ * settings.analyticsScript（那是站长自己配的统计）。2026-12 排查时发现 CSP 把它挡在门外：
+ * 每个页面控制台一条违规报错，CF 侧访问统计长期为空。脚本域必须进 script-src，
+ * beacon 首屏会直连 cloudflareinsights.com 上报，connect-src 一并放行（同域 /cdn-cgi/rum 本来就过）。
  */
+const CF_INSIGHTS_SCRIPT = 'https://static.cloudflareinsights.com'
+const CF_INSIGHTS_CONNECT = 'https://cloudflareinsights.com'
+
 function buildCsp(opts: { analyticsOrigin?: string | null; fontSrc?: boolean } = {}): string {
-  const script = ["'self'", "'inline-speculation-rules'"]
+  const script = ["'self'", "'inline-speculation-rules'", CF_INSIGHTS_SCRIPT]
   if (opts.analyticsOrigin) script.push(opts.analyticsOrigin)
+  const connect = ["'self'", CF_INSIGHTS_CONNECT]
+  if (opts.analyticsOrigin) connect.push(opts.analyticsOrigin)
   const parts = [
     "default-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' https: http: blob:",
     "media-src 'self' https:",
     `script-src ${script.join(' ')}`,
+    `connect-src ${connect.join(' ')}`,
     "base-uri 'self'",
     "frame-ancestors 'self'",
     "form-action 'self'",
@@ -119,7 +131,6 @@ function buildCsp(opts: { analyticsOrigin?: string | null; fontSrc?: boolean } =
   ]
   // 皮肤包自定义 CSS（src/skinpack.ts）需要外链字体时才放宽，无 CSS 的站点 CSP 字节级不变
   if (opts.fontSrc) parts.push("font-src 'self' https: data:")
-  if (opts.analyticsOrigin) parts.push(`connect-src 'self' ${opts.analyticsOrigin}`)
   return parts.join('; ')
 }
 

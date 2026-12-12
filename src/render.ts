@@ -826,7 +826,22 @@ export function weiboImageGrid(images: string[]): string {
   const n = images.length
   if (!n) return ''
   const cls = n === 1 ? 'wb-imgs-1' : n === 2 || n === 4 ? 'wb-imgs-2' : 'wb-imgs-3'
-  const imgs = images.map((u) => `<img src="${esc(u)}" loading="lazy" alt="">`).join('')
+  // 宫格列数 → sizes：宫格宽度跟着卡片正文列走（主题里 1 张大图、2/4 张两列、其余三列），
+  // 这里只需给出「浏览器选哪一档变体」的提示，选错只影响清晰度，不影响布局
+  const sizes =
+    cls === 'wb-imgs-1' ? '(max-width: 780px) 100vw, 720px' : cls === 'wb-imgs-2' ? '(max-width: 780px) 50vw, 360px' : '(max-width: 780px) 33vw, 240px'
+  const imgs = images
+    .map((u) => {
+      // 只给「真的有变体」的站内图床图补 srcset：gif/svg/ico 的 variantUrl 原样返回，
+      // 补上去会让浏览器选中一个永远 404 的候选（srcset 命中后不回退 src）——同
+      // responsiveContentImages 的判据。src 仍留原图：site.js 的大图查看直接读 src。
+      const candidates = [480, 960].filter((w) => variantUrl(u, w) !== u)
+      const srcset = candidates.length
+        ? ` srcset="${candidates.map((w) => `${esc(variantUrl(u, w))} ${w}w`).join(', ')}" sizes="${sizes}"`
+        : ''
+      return `<img src="${esc(u)}"${srcset} loading="lazy" decoding="async" alt="">`
+    })
+    .join('')
   return `<div class="wb-imgs ${cls}">${imgs}</div>`
 }
 
