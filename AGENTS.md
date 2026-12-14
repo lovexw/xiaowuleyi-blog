@@ -4,7 +4,9 @@
 >（执行记录与审计见 docs/PROPOSAL-SIMPLIFY-2026-11-13.md）；下文防线节中相应条目已同步收口，
 > 历史口径以 git 历史为准。
 
-完全跑在 Cloudflare（Workers + D1 + R2）上的轻写作博客系统。后端 30 余个 TS 文件（hono，不含主题），后台为原生 JS SPA，**无构建链**：改完即生效。
+轻写作博客系统，**只有一个生产形态**：甲骨文服务器上的 Node 进程（`docker-poc/` 即运行时）——文章存 SQLite、图片落本地磁盘，单进程按域名托管多个独立站点。Cloudflare 只做 DNS + CDN 反代（橙云），**不运行任何代码**。后端 30 余个 TS 文件（hono，不含主题），后台为原生 JS SPA，**无构建链**：改完即生效。
+
+> **运行时词汇已去名（2026-12-14）**：`Env` 只声明自有契约 `SqlDb` / `BlobStore`（见 `src/types.ts` 顶部），业务代码里不要再出现 `D1Database` / `R2Bucket` / `D1PreparedStatement` 这类平台类型——冻结的 Worker 形态由 `src/worker.ts` 一层做形状转换，`src/index.ts` 只导出 `app` 与 `handleScheduled`。边缘侧的 CF 请求头（`request.cf` / `CF-IPCountry` / `CF-Connecting-IP` / `CF-Visitor`）仍在用，**不是死代码**。
 
 > **一个人 + 多个 AI 协作**：本文件是项目的「宪法」（防线与红线）；**docs/AI-COLLAB.md 是唯一的入口手册**——开工 / 收工标准动作、开发红线摘要、**全部文档的地图**（哪份文档管什么）与翻车速查表都在那一份里，新会话开工前连同本文件一起读，收工后同步更新两处。历史审计 / 提案 / 契约文档已归档进 `docs/archive/`，日常不用读。
 
@@ -33,7 +35,8 @@
 ## 常用命令
 
 ```bash
-npm run dev            # 本地开发（端口被占用时自动 +1）
+npm run dev            # 本地开发（端口被占用时自动 +1）——冻结的 Worker 形态，仅自检用
+npm run dev:node       # 生产形态本地直跑（docker-poc 的 build && start，需先在其目录 npm install）
 npm run typecheck      # TypeScript 类型检查，提交前必须通过
 npm test               # 回归测试（tests/，700+ 用例），提交前必须通过；CI（.github/workflows/ci.yml）每次推送强制执行
 npm run smoke          # 本地冒烟：起 wrangler dev 逐路由断言 200（含多标签文章页回归守卫），改 SQL 拼接/渲染后必跑
@@ -310,6 +313,7 @@ npm run videos:fix-hevc -- --site https://blog.xiaowuleyi.com --user 管理员 -
 - `src/llms.ts`：AI 索引导读（**B28**，2026-10-17）——`buildLlmsTxt`（/llms.txt 导读索引）/ `buildLlmsFullTxt`（/llms-full.txt 全文合集）/ `buildLlmsStub`（siteNoindex / AI deny 档桩）纯函数组，tests/llms.test.ts 直接导入；防泄漏清单见「站长 SEO」节 AI 可获取面条
 - `src/totp.ts`：TOTP 两步验证（**B13**，2026-10-17）——RFC 6238 零依赖纯函数组（`base32Encode/Decode` / `generateTotpSecret` / `totpCode` / `verifyTotp` ±1 窗口恒时比较 / `totpProvisioningUri`），测试含官方向量；端点（setup/enable/disable/sessions）在 api.ts，防线见「两步验证与活跃会话」节
 - `src/version.ts`：系统版本号镜像（`APP_VERSION`，后台概览「系统」卡展示，/admin/stats 管理面唯一出口）——事实源是 package.json（Workers 无 fs 读不了 JSON），发版**两处同步**，tests/version.test.ts 守漂移；不进 RSS/公开接口，避免自托管装机指纹
+- `src/worker.ts`：**冻结的 Workers 形状适配**（2026-12-14 加）——只把 `src/index.ts` 的 `app` 与 `handleScheduled` 包成 `{ fetch, scheduled }`，唯一消费者是 `wrangler.jsonc` 的 `main`（`npm run dev` / `npm run smoke` 本地自检）。**生产不经过它**：docker-poc 直接调 `siteApp.fetch` 与 `handleScheduled`。业务代码不许 import 本文件；哪天本地自检也换成 Node，删掉即可零残留
 - `src/import-wxr.ts`：WordPress 导入（**B5**，2026-10-17）——WXR 1.2 解析与映射纯函数组（`parseWxr` / `mapWxrImport` / `parseWpDate` / `mapWxrStatus`，CDATA 感知扫描器），上限常量 `MAX_WXR_BYTES` 等；端点（正文一步 + 图片转存分步）在 api.ts，防线见「WordPress 导入」节，用法 GUIDE §19
 - `src/ipregion.ts`：评论 IP 属地（settings `showCommentRegion` 默认关）——`regionCodeOfCf`（写库瞬间把 `request.cf` 定格成快照码 `CN:Guangdong` / `US` / `HK`，country 只认两位大写 ISO 码，XX/T1/未知形态一律空串，region 收敛 ASCII + 60 字符）与 `ipRegionLabel`（**唯一格式化出口**：国内到省——cf.region 的 MaxMind 英文地名映射中文省名、国外到国家——ISO 码映射中文国名、港澳台按 country 码、未收录非中国回「海外」；英文版出英文国名/原文）两个纯函数，tests/ipregion.test.ts 直接导入。**采集无条件、展示走开关**：publicComment 四路 INSERT 统一带 `ipRegion = regionSnapshot(c.req.raw)`（与 ip 本体同一请求瞬间定格，二者同类内部数据，开关不影响采集）；展示端三处消费——SSR commentsHtml（`showRegion` 选项，属地与楼号同款 11px 小灰字 `.cmt-region`，site.js 微博评论是 `wb-cmt-region` 手工镜像且接口出的已是标签不做映射）、微博评论 JSON（**门控在 SELECT**：关闭时连 `cm.ip_region` 列都不进查询，开启时服务端换算成标签再出）、后台评论列表（恒出中文标签，审核用，与前台开关无关）。**红线**：① 渲染端永远不做 IP 反查（不引外部 IP 库，演示种子与自托管 docker 无 `request.cf` 恒空串不展示——宁缺毋假）；② 开启前的旧评论无属地**不追溯回填**；③ 后台回复端点（/admin/comments/:id/replies）刻意不采集（ip 为空串的老口径，属地同样空）；⑤ 表单披露「发布后将显示 IP 属地」随开关同生同灭（commentsHtml 的 cmt-tip 与 weiboCommentPanel 的 wb-cmt-tip 两处），别只留展示不留披露。schema 列 `comments.ip_region` 是 schema.sql + db.ts SCHEMA_COLUMNS 两处同步的老规矩；冒烟「评论 IP 属地链路」守开关门控与 JSON 出参形状（wrangler dev 注入样本 cf=US/Texas，属地真实渲染「美国」，正好全链验证）
 - `src/douban.ts`：书影音卡片（**第三方**编辑器插件 `public/plugins/douban-media.js`——manifest author 是个人、不进市场目录，2026-10 应站长需求做的个人定制）——搜书影音名从豆瓣联想接口（`/j/subject_suggest`）拿封面评分、组卡插正文，豆瓣被风控自动落备用源（书→Google 图书、影→TMDB(可选 key)/iTunes、音→**网易云**（中文相关性最好，`api/search/get/web` 免 key）→Deezer，iTunes 中国区对中国内容常年返回空）；解析/组卡全是纯函数（tests/douban.test.ts 直接导入，净化往返守 id / on* / javascript: 防线，`data-no-dark` 必须带空值——净化器只回传有值属性）；端点 `POST /api/admin/tools/douban` 注册在鉴权中间件之后、限频 10/分/IP、**settings `pluginsDisabled` 含 `douban-media` 即 404**（编辑器停用开关与端点同步；**DEFAULT_SETTINGS 预置停用**——豆瓣详情从数据中心 IP 取评分不稳，2026-10 站长拍板默认关、暂缓更新，后台插件页可开）；中转配置（地址/令牌/TMDB key）由插件随请求携带、存插件 localStorage（前缀 `bloghao-plugin-douban-media-`），不进 settings；**只认代码构造的豆瓣地址**（粘贴链接仅提取 subject 数字 id 重组，中转地址必须 https + 公网过 `fetchableUrl`），不构成开放代理；**豆瓣 CDN 有防盗链**（无 Referer 418 / 外站 Referer 403，实测 2026-10）：组卡时封面**先转存站内图床**（`store.ts transferImage` 的可选 referer 参数带豆瓣域 Referer——卡片永久自持，零配置可用），失败才退中转 `/img`、没中转就省略封面（诚实降级无图卡）；编辑器列表缩略图走 `GET /api/admin/tools/douban/img` 白名单代理（doubanio/dzcdn/mzstatic/tmdb/google 五域，登录 + 限频 60/分/IP）；**自建中转 `douban-relay/`**（跑在站长服务器上，零依赖 Node 单文件 server.cjs）是**可选的评分稳定器**而非必需品：`*.douban.com`/`*.doubanio.com` 域名白名单代理 + 磁盘缓存（页面 6h/图 30d）+ 每主机串行节奏（≥1.6s+抖动）+ 被风控指数冷却（5min→1h，冷却期不碰豆瓣）+ cookie 池（`DOUBAN_COOKIE` 支持多个小号 `|||` 分隔——轮换使用、单号被风控单独冷却不连累其他号，登录态是风控最低一档；别把小号 Cookie 配进 Worker 直连，数据中心 IP 会加速烧号），部署见其 README；豆瓣已知的死路别再撞：**音乐搜索联想接口已下线**（详情页按 id 直取仍有评分）、www/m 站搜索接口 403/404、加密搜索页别碰（解密方案改版即死）、电影条目页 sec 挑战最紧（中转 + 登录 cookie 是解）；仓库根 package.json 是 `type: module`，relay 必须保持 `.cjs` 后缀

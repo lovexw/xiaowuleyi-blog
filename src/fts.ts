@@ -21,7 +21,7 @@
 import { listPosts } from './db'
 import type { ListPostsResult } from './db'
 import { likePattern, plainText } from './utils'
-import type { PostRow, WeiboRow } from './types'
+import type { PostRow, SqlDb, WeiboRow } from './types'
 
 /** 用户关键词 → FTS5 MATCH 表达式；null = 用不上索引（含短词），调用方退回 LIKE。
  *  按空白切词、词间 AND（与「整句连续子串」的旧 LIKE 语义略有放宽：多词只要求都出现），
@@ -50,7 +50,7 @@ export interface PostSearchOpts {
  *  listPosts 的 LIKE 路径（时间序）——调用方拿到的都是同构 ListPostsResult，无感切换。
  *  加密文 / 回收站 / 非公开状态在 FTS 查询层直接排除（防线 2），locked 文章照常参与搜索、
  *  由渲染层的摘要口径兜底（与旧搜索同口径）。 */
-export async function searchPosts(db: D1Database, q: string, opts: PostSearchOpts = {}): Promise<ListPostsResult> {
+export async function searchPosts(db: SqlDb, q: string, opts: PostSearchOpts = {}): Promise<ListPostsResult> {
   const perPage = Math.min(50, Math.max(1, Math.floor(opts.perPage || 10)))
   const wantPage = Math.max(1, Math.floor(opts.page || 1))
   const sort = opts.sort === 'time' ? 'time' : 'relevance'
@@ -115,7 +115,7 @@ export interface PageSearchResult {
  *  只搜已发布、未进回收站的页面；加密/档位概念页面系统没有。
  *  匹配跑在**纯文本**上而不是 content 原文：页面正文也是 HTML，<img src="...88401a.."> 这类
  *  哈希和外链参数不能算命中（2026-12 与文章搜索同批修，见文件头） */
-export async function searchPages(db: D1Database, q: string, limit = 6): Promise<PageSearchResult> {
+export async function searchPages(db: SqlDb, q: string, limit = 6): Promise<PageSearchResult> {
   const n = Math.min(20, Math.max(1, Math.floor(limit)))
   const needle = q.trim().toLowerCase()
   if (!needle) return { items: [], total: 0 }
@@ -142,7 +142,7 @@ export interface WeiboSearchResult {
 
 /** /search 页微博搜索：长词走 weibo_fts（bm25），短词走 LIKE 扫微博表（微博行数少，扫表够快）。
  *  微博无加密 / 档位概念，只需排除回收站与草稿；站点可见窗口（afterTs）两条路都收口。 */
-export async function searchWeibo(db: D1Database, q: string, limit = 20, afterTs = 0): Promise<WeiboSearchResult> {
+export async function searchWeibo(db: SqlDb, q: string, limit = 20, afterTs = 0): Promise<WeiboSearchResult> {
   const vis = afterTs > 0 ? 'AND COALESCE(w.published_at, w.created_at) >= ?' : ''
   const tail = (args: unknown[]) => (afterTs > 0 ? [...args, afterTs] : args)
   const expr = ftsMatchExpr(q)
@@ -196,7 +196,7 @@ export interface SuggestItem {
  *  那份 isolate 快照——联想每敲一次键都要用，不能每次真去读 1000 行 tags 列）。
  *  q 少于 1 个字符、或整条查询异常时返回空数组：联想是锦上添花，绝不让搜索框报错。 */
 export async function suggestSearch(
-  db: D1Database,
+  db: SqlDb,
   q: string,
   opts: { afterTs?: number; tags?: { name: string; count: number }[]; limit?: number } = {}
 ): Promise<SuggestItem[]> {

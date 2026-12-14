@@ -3,7 +3,10 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "xwblog",
-  "main": "src/index.ts",
+  // 入口只是「形状适配」：业务本体在 src/index.ts（导出 app + handleScheduled），
+  // src/worker.ts 把两者包成 Workers 的 { fetch, scheduled }。生产不跑这里——唯一的
+  // 运行形态是 docker-poc 的 Node 进程，本文件仅供 wrangler dev / smoke 本地自检。
+  "main": "src/worker.ts",
   "compatibility_date": "2025-09-01",
 
   // 静态资源目录（后台 SPA / 插件 / favicon），其余请求进入 Worker

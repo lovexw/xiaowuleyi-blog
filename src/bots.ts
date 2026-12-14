@@ -12,6 +12,7 @@
  *  2. 预算——每个 isolate 每 10 分钟最多 300 条，防止穷举路径绕过去抖（换路径即新键）。
  * 两者都只在内存层，被闸掉的抓取不落库——页面展示的数字是「采样下界」，口径如此。
  */
+import type { SqlDb } from './types'
 import { fmtDate } from './utils'
 
 /** 爬虫日志保留天数（与 VISIT_KEEP_DAYS 同口径） */
@@ -180,7 +181,7 @@ export function cleanBotPath(raw: unknown): string {
 
 /** 写入一条爬虫抓取日志（day 按北京时间落好，聚合不再算时区） */
 export async function recordBot(
-  db: D1Database,
+  db: SqlDb,
   input: { name: string; kind: BotKind; path: string; country: string }
 ): Promise<void> {
   const ts = Date.now()
@@ -191,7 +192,7 @@ export async function recordBot(
 }
 
 /** 清理过期爬虫日志（每晚备份 cron 调用，与 purgeVisits 并排） */
-export async function purgeBots(db: D1Database, keepDays = BOT_KEEP_DAYS): Promise<void> {
+export async function purgeBots(db: SqlDb, keepDays = BOT_KEEP_DAYS): Promise<void> {
   const cutoff = Date.now() - keepDays * 86_400_000
   await db.prepare('DELETE FROM bot_log WHERE ts < ?').bind(cutoff).run()
 }
@@ -214,7 +215,7 @@ export interface BotStats {
  *  而 bot_log 按 180 天轮转、写入有闸，7/30 天窗口几乎覆盖全表，idx_bot_day 的范围过滤帮不上忙
  *  （2026-10-22 实测：每次刷统计页 6 × ~11.5k 行读，站长一天刷十几次就是 70 万+）。改为一次取回
  *  窗口行、内存聚合全部分组维度——行读 = 窗口行数 × 1，内存只随分组数增长（行流过即弃）。 */
-export async function getBotStats(db: D1Database, days: number): Promise<BotStats> {
+export async function getBotStats(db: SqlDb, days: number): Promise<BotStats> {
   const now = Date.now()
   const today = fmtDate(now)
   const startDay = fmtDate(now - (days - 1) * 86_400_000)

@@ -5,6 +5,7 @@ import type {
   PageRow,
   PostRow,
   SettingsMap,
+  SqlDb,
   WeiboRow,
 } from './types'
 import { clampInt, cstDate, excerpt, fmtDate, jsonItemLikePattern, likePattern, plainText, WEIBO_MAX_TOPICS } from './utils'
@@ -36,7 +37,7 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   siteFoot: '',
   // 页面边缘缓存的代序号（src/pagecache.ts）：saveSettings 自动换新，后台「一键清理缓存」显式写
   pageCacheEpoch: '',
-  footerText: '由 博客号 驱动 · 住在 Cloudflare 上',
+  footerText: '由 博客号 驱动 · 住在自己的服务器上',
   allowComments: '1',
   moderateComments: '0',
   // 评论 IP 属地展示开关（src/ipregion.ts）：采集无条件（写库定格 request.cf 快照），
@@ -113,6 +114,10 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   onboardingManual: '',
 }
 
+/** 2026-12-14 之前的出厂页脚文案。只用于存量库的一次性替换（ensureSchema 的 footerTextMoved 块）：
+ *  改 DEFAULT_SETTINGS 不会动已存进库的值，线上老站否则会一直挂着「住在 Cloudflare 上」这句话 */
+const LEGACY_FOOTER_TEXT = '由 博客号 驱动 · 住在 Cloudflare 上'
+
 /** 敏感设置键：GET / PUT 响应一律打码（api.ts），整站包导出整体跳过（sitebundle.ts）。
  *  唯一来源就在这里——新增敏感键只改这张表，别在别处再抄一份（曾因清单分叉漏打码）。
  *  明文只在生成时返回一次；打码占位符提交 = 保留原值（同 SECRET_SETTINGS 口径） */
@@ -152,7 +157,7 @@ function sharedCache(): Cache | null {
 }
 
 /** 写 settings 后调用（await）：清共享快照，写返回后全 colo 读必见新值 */
-export async function invalidateSharedSettings(db: D1Database): Promise<void> {
+export async function invalidateSharedSettings(db: SqlDb): Promise<void> {
   settingsInflight.delete(db)
   const cache = sharedCache()
   if (cache) {
@@ -164,7 +169,7 @@ export async function invalidateSharedSettings(db: D1Database): Promise<void> {
   }
 }
 
-export async function getSettings(db: D1Database): Promise<SettingsMap> {
+export async function getSettings(db: SqlDb): Promise<SettingsMap> {
   const inflight = settingsInflight.get(db)
   // 恒返回副本：后台「设置」接口会原地改写 settings[key] = SECRET_MASK（api.ts），
   // 并发读共享同一个 promise 结果时，不能让其中一个调用把掩码写进别人拿到的对象
@@ -208,7 +213,7 @@ export async function getSettings(db: D1Database): Promise<SettingsMap> {
   }
 }
 
-export async function saveSettings(db: D1Database, patch: SettingsMap): Promise<void> {
+export async function saveSettings(db: SqlDb, patch: SettingsMap): Promise<void> {
   // 设置一变全站页面渲染跟着变：顺手换页缓存 epoch（src/pagecache.ts），旧边缘副本整代作废。
   // 调用方显式带了 epoch（purgePageCache）就原样落库；没带则读旧值与 now 取 max(old+1)——
   // 同一毫秒内连续保存也保证严格递增（测试与失效语义都依赖这点）
@@ -272,7 +277,7 @@ export interface ListPostsResult {
   totalPages: number
 }
 
-export async function listPosts(db: D1Database, opts: ListPostsOptions = {}): Promise<ListPostsResult> {
+export async function listPosts(db: SqlDb, opts: ListPostsOptions = {}): Promise<ListPostsResult> {
   const page = clampInt(opts.page, 1, 1000, 1)
   const limit = clampInt(opts.limit, 1, 100, 10)
   const where: string[] = ['deleted_at IS NULL'] // 回收站过滤：公开面与后台列表都不展示已删行（回收站走 src/trash.ts 自己的查询）
@@ -338,7 +343,7 @@ export async function listPosts(db: D1Database, opts: ListPostsOptions = {}): Pr
   return { items: itemsRes.results ?? [], total, page, totalPages: Math.max(1, Math.ceil(total / limit)) }
 }
 
-export async function getPostBySlug(db: D1Database, slug: string): Promise<PostRow | null> {
+export async function getPostBySlug(db: SqlDb, slug: string): Promise<PostRow | null> {
   // 回收站过滤：文章页与公开评论接口靠 status 兜底判可见性，已删行必须查不到（否则软删后照常渲染）
   return db.prepare('SELECT * FROM posts WHERE slug = ? AND deleted_at IS NULL').bind(slug).first<PostRow>()
 }
@@ -346,7 +351,7 @@ export async function getPostBySlug(db: D1Database, slug: string): Promise<PostR
 /** 旧 slug 反查（B22）：直链 404 前查历史 slug，命中**现存已发布**文章即 301 过去。
  *  回收站 / 草稿 / 站点可见窗口外一律不命中（与 renderPost 的 404 条件同口径——301 与 404 的
  *  信息差不许越过「窗口外不可见」这第一道门，防泄漏清单同款）。cutoff 传 0 = 不限窗口 */
-export async function findPublishedByOldSlug(db: D1Database, slug: string, cutoff: number): Promise<{ id: number; slug: string } | null> {
+export async function findPublishedByOldSlug(db: SqlDb, slug: string, cutoff: number): Promise<{ id: number; slug: string } | null> {
   const cond = cutoff > 0 ? 'AND COALESCE(published_at, created_at, 0) >= ?' : ''
   const binds = cutoff > 0 ? [jsonItemLikePattern(slug), cutoff] : [jsonItemLikePattern(slug)]
   return db
@@ -358,7 +363,7 @@ export async function findPublishedByOldSlug(db: D1Database, slug: string, cutof
     .first<{ id: number; slug: string }>()
 }
 
-export async function getPostById(db: D1Database, id: number): Promise<PostRow | null> {
+export async function getPostById(db: SqlDb, id: number): Promise<PostRow | null> {
   // 不含 deleted_at 过滤：后台编辑/恢复按 id 直取，回收站行也可见
   return db.prepare('SELECT * FROM posts WHERE id = ?').bind(id).first<PostRow>()
 }
@@ -376,7 +381,7 @@ export function postAdminView(row: PostRow & { tagList?: string[]; categoryId?: 
 /** slug 查重公共件：posts / pages 同一套「占用即加后缀」探测（categories 是重名即拒绝语义，不走这里）。
  *  table 只来自下方两个包装函数的字面量，无注入面。
  *  故意不过滤 deleted_at：回收站行继续占用 slug，恢复时不会撞上后来新建的同名 slug */
-async function uniqueSlugIn(db: D1Database, table: 'posts' | 'pages', base: string, excludeId?: number): Promise<string> {
+async function uniqueSlugIn(db: SqlDb, table: 'posts' | 'pages', base: string, excludeId?: number): Promise<string> {
   let slug = base
   for (let i = 2; i < 100; i++) {
     const row = await db.prepare(`SELECT id FROM ${table} WHERE slug = ?`).bind(slug).first<{ id: number }>()
@@ -386,11 +391,11 @@ async function uniqueSlugIn(db: D1Database, table: 'posts' | 'pages', base: stri
   return `${base}-${Date.now().toString(36)}`
 }
 
-export async function uniqueSlug(db: D1Database, base: string, excludeId?: number): Promise<string> {
+export async function uniqueSlug(db: SqlDb, base: string, excludeId?: number): Promise<string> {
   return uniqueSlugIn(db, 'posts', base, excludeId)
 }
 
-export async function listApprovedComments(db: D1Database, postId: number): Promise<CommentRow[]> {
+export async function listApprovedComments(db: SqlDb, postId: number): Promise<CommentRow[]> {
   // INDEXED BY 同 postCommentCountMap 口径（生产实测 2026-10-15 规划器会误选 idx_comments_status
   // 全表扫全部已审评论；「post_id 等值 + status 过滤」一族照此强制，别信规划器）
   const { results } = await db
@@ -406,7 +411,7 @@ export async function listApprovedComments(db: D1Database, postId: number): Prom
  *  强制 idx_comments_post 前导（本地 EXPLAIN 实测 2026-10-22）：留言板的两个等值里规划器
  *  选 weibo_id=0——那会扫进全部文章评论（文章评论 weibo_id 同为 0，占全表大头）；
  *  强制走 post_id=0 前导后只扫留言板自身行 */
-export async function listGuestbookComments(db: D1Database): Promise<CommentRow[]> {
+export async function listGuestbookComments(db: SqlDb): Promise<CommentRow[]> {
   const { results } = await db
     .prepare(
       "SELECT c.* FROM comments c INDEXED BY idx_comments_post WHERE c.post_id = 0 AND c.weibo_id = 0 AND c.status = 'approved' ORDER BY c.created_at ASC LIMIT 500"
@@ -419,7 +424,7 @@ export async function listGuestbookComments(db: D1Database): Promise<CommentRow[
  *  afterTs = 站点可见窗口 cutoff（0 = 不过滤）：归档页同样只列窗口内文章——窗口外的文章直链
  *  已经是 404，归档里再露出标题与链接等于给死链，也泄漏「有这篇（这个月份）」 */
 export async function listAllPublishedArchives(
-  db: D1Database,
+  db: SqlDb,
   afterTs = 0
 ): Promise<{ slug: string; title: string; ts: number }[]> {
   const vis = afterTs > 0 ? 'AND COALESCE(published_at, created_at) >= ?' : ''
@@ -433,7 +438,7 @@ export async function listAllPublishedArchives(
 /** 归档页「今年已写」统计：当前北京时间年份的已发布篇数与正文字符量。
  * LENGTH() 对 TEXT 计字符数，含 Markdown 标记——展示口径用「约」；年份聚合按惯例 +28800 取北京墙上年。
  * afterTs = 可见窗口 cutoff（0 = 不过滤）：窗口外文章不参与统计，与归档列表同一口径 */
-export async function yearArchiveStats(db: D1Database, afterTs = 0): Promise<{ count: number; chars: number }> {
+export async function yearArchiveStats(db: SqlDb, afterTs = 0): Promise<{ count: number; chars: number }> {
   const year = String(cstDate(Date.now()).getUTCFullYear())
   const vis = afterTs > 0 ? 'AND COALESCE(published_at, created_at) >= ?' : ''
   const stmt = db.prepare(
@@ -446,7 +451,7 @@ export async function yearArchiveStats(db: D1Database, afterTs = 0): Promise<{ c
 /** 归档页创作热力图数据：过去一年（约 366 天）按北京日聚合的已发布篇数。
  * 只返回有文章的日期（空日由渲染端补零），total 为合计；日聚合按惯例 +28800 取北京墙上年月日。
  * afterTs = 可见窗口 cutoff：起点取「过去一年」与「窗口起点」中更晚者（更严者），窗口外不计数 */
-export async function postHeatmap(db: D1Database, afterTs = 0): Promise<{ days: { day: string; count: number }[]; total: number }> {
+export async function postHeatmap(db: SqlDb, afterTs = 0): Promise<{ days: { day: string; count: number }[]; total: number }> {
   const since = Math.max(Date.now() - 366 * 86_400_000, afterTs)
   const { results } = await db
     .prepare(
@@ -461,7 +466,7 @@ export async function postHeatmap(db: D1Database, afterTs = 0): Promise<{ days: 
 /** 相邻文章（PostData.prev / next）：prev = 更早一篇、next = 更新一篇，口径与列表一致（published、未删）；
  * 锚点用 COALESCE(published_at, created_at)，与归档分组同口径 */
 export async function adjacentPosts(
-  db: D1Database,
+  db: SqlDb,
   ts: number,
   id: number,
   afterTs = 0
@@ -484,7 +489,7 @@ export async function adjacentPosts(
 }
 
 /** sitemap 用的轻量列表：slug + updated_at（不走 listPosts——它的 limit 被 clamp 到 100） */
-export async function listSitemapPosts(db: D1Database, afterTs = 0): Promise<{ slug: string; updated_at: number }[]> {
+export async function listSitemapPosts(db: SqlDb, afterTs = 0): Promise<{ slug: string; updated_at: number }[]> {
   // 可见窗口开启时窗口外文章不进 sitemap（前台 404 的页面不提交搜索引擎）
   const vis = afterTs > 0 ? 'AND COALESCE(published_at, created_at) >= ?' : ''
   const stmt = db.prepare(
@@ -500,7 +505,7 @@ export async function listSitemapPosts(db: D1Database, afterTs = 0): Promise<{ s
 }
 
 /** sitemap 用：每个分类下已发布文章的最新更新时间（分类归档页的 lastmod） */
-export async function listSitemapCategoryLastmod(db: D1Database): Promise<{ slug: string; lastmod: number }[]> {
+export async function listSitemapCategoryLastmod(db: SqlDb): Promise<{ slug: string; lastmod: number }[]> {
   const { results } = await db
     .prepare(
       `SELECT c.slug, MAX(p.updated_at) AS lastmod
@@ -517,7 +522,7 @@ export async function listSitemapCategoryLastmod(db: D1Database): Promise<{ slug
 /** sitemap 用：最新一条已发布微博的时间（/weibo 页的 lastmod）。
  *  afterTs = 微博可见窗口 cutoff（0 = 不过滤）：sitemap 是机器可读面，恒游客口径——
  *  窗口外的微博不参与 lastmod（全出窗时回 0，条目照旧列出但不带 lastmod） */
-export async function listWeiboLastmod(db: D1Database, afterTs = 0): Promise<number> {
+export async function listWeiboLastmod(db: SqlDb, afterTs = 0): Promise<number> {
   const vis = afterTs > 0 ? 'AND COALESCE(published_at, created_at) >= ?' : ''
   const stmt = db.prepare(
     `SELECT MAX(COALESCE(published_at, created_at)) AS ts FROM weibo WHERE status = 'published' AND deleted_at IS NULL ${vis}`
@@ -527,7 +532,7 @@ export async function listWeiboLastmod(db: D1Database, afterTs = 0): Promise<num
 }
 
 /** 已发布文章用到的标签聚合（导航菜单用），按使用次数倒序 */
-export async function listPublishedTags(db: D1Database): Promise<{ name: string; count: number }[]> {
+export async function listPublishedTags(db: SqlDb): Promise<{ name: string; count: number }[]> {
   const { results } = await db
     .prepare("SELECT tags FROM posts WHERE status = 'published' AND deleted_at IS NULL LIMIT 1000")
     .all<{ tags: string }>()
@@ -546,7 +551,7 @@ export async function listPublishedTags(db: D1Database): Promise<{ name: string;
  *  标签一变必失效；epoch 不变则同 isolate 内零读。按 db 实例 WeakMap 隔离（docker-poc
  *  单进程多站点、Node 测试多实例不串租户，与 settings 快照同款规矩）。 */
 const publishedTagsMemo = new WeakMap<object, { epoch: string; tags: { name: string; count: number }[] }>()
-export async function listPublishedTagsCached(db: D1Database): Promise<{ name: string; count: number }[]> {
+export async function listPublishedTagsCached(db: SqlDb): Promise<{ name: string; count: number }[]> {
   const epoch = (await getSettings(db)).pageCacheEpoch || ''
   const key = db as unknown as object
   const memo = publishedTagsMemo.get(key)
@@ -618,7 +623,7 @@ export function buildOnThisDayItems(postRows: OnThisDayRow[], weiboRows: OnThisD
  * 北京日期翻天后的第一个渲染重算一次并回填；每晚备份 cron 的 refreshOnThisDay 顺带
  * 重算（覆盖当天对往年内容的编辑），其余时间连翻页连爬虫都走快照。
  */
-export async function listOnThisDay(db: D1Database): Promise<OnThisDayItem[]> {
+export async function listOnThisDay(db: SqlDb): Promise<OnThisDayItem[]> {
   // 缓存 key 也按北京时间的日期翻日（fmtDate 即 +8h 口径）
   const dayKey = fmtDate(Date.now())
   const cached = parseOnThisDaySnapshot((await getSettings(db)).onThisDay)
@@ -639,7 +644,7 @@ function parseOnThisDaySnapshot(raw: string | undefined): { day: string; items: 
 }
 
 /** 计算 + 回填当天的往年今日快照：listOnThisDay 翻天首渲与每晚 cron 共用 */
-export async function refreshOnThisDay(db: D1Database, dayKey = fmtDate(Date.now())): Promise<OnThisDayItem[]> {
+export async function refreshOnThisDay(db: SqlDb, dayKey = fmtDate(Date.now())): Promise<OnThisDayItem[]> {
   // 两侧比较基准都要 +28800 对齐北京时间：'now' 是 UTC 墙钟，直接比会让北京 0-8 点匹配到「昨天」的历史
   const [postsRes, weiboRes] = await db.batch([
     db
@@ -670,7 +675,7 @@ export async function refreshOnThisDay(db: D1Database, dayKey = fmtDate(Date.now
   return items
 }
 
-export async function relatedPosts(db: D1Database, post: PostRow, limit = 3, afterTs = 0): Promise<PostRow[]> {
+export async function relatedPosts(db: SqlDb, post: PostRow, limit = 3, afterTs = 0): Promise<PostRow[]> {
   // 可见窗口开启时相关文章同样限定在窗口内（链接出去就是 404）
   const vis = afterTs > 0 ? 'AND COALESCE(published_at, created_at) >= ?' : ''
   const tail = (args: unknown[]) => (afterTs > 0 ? [...args, afterTs] : args)
@@ -696,7 +701,7 @@ export async function relatedPosts(db: D1Database, post: PostRow, limit = 3, aft
 
 /* ---------------- 分类 ---------------- */
 
-export async function listCategories(db: D1Database, opts: { withCount?: boolean } = {}): Promise<(CategoryRow & { post_count?: number })[]> {
+export async function listCategories(db: SqlDb, opts: { withCount?: boolean } = {}): Promise<(CategoryRow & { post_count?: number })[]> {
   if (opts.withCount) {
     // 计数滤掉回收站文章（含草稿是故意的：后台口径=已归类总量）；公开分类页不带计数，不受影响
     const { results } = await db
@@ -713,15 +718,15 @@ export async function listCategories(db: D1Database, opts: { withCount?: boolean
   return results ?? []
 }
 
-export async function getCategoryBySlug(db: D1Database, slug: string): Promise<CategoryRow | null> {
+export async function getCategoryBySlug(db: SqlDb, slug: string): Promise<CategoryRow | null> {
   return db.prepare('SELECT * FROM categories WHERE slug = ?').bind(slug).first<CategoryRow>()
 }
 
-export async function getCategoryById(db: D1Database, id: number): Promise<CategoryRow | null> {
+export async function getCategoryById(db: SqlDb, id: number): Promise<CategoryRow | null> {
   return db.prepare('SELECT * FROM categories WHERE id = ?').bind(id).first<CategoryRow>()
 }
 
-export async function createCategory(db: D1Database, name: string, slug: string, sort = 0, description = ''): Promise<CategoryRow> {
+export async function createCategory(db: SqlDb, name: string, slug: string, sort = 0, description = ''): Promise<CategoryRow> {
   const res = await db
     .prepare('INSERT INTO categories (name, slug, sort, description, created_at) VALUES (?, ?, ?, ?, ?)')
     .bind(name, slug, sort, description, Date.now())
@@ -731,7 +736,7 @@ export async function createCategory(db: D1Database, name: string, slug: string,
   return row
 }
 
-export async function setPostCategory(db: D1Database, postId: number, categoryId: number | null): Promise<void> {
+export async function setPostCategory(db: SqlDb, postId: number, categoryId: number | null): Promise<void> {
   if (categoryId == null) {
     await db.prepare('DELETE FROM post_categories WHERE post_id = ?').bind(postId).run()
     return
@@ -742,7 +747,7 @@ export async function setPostCategory(db: D1Database, postId: number, categoryId
     .run()
 }
 
-export async function getPostCategoryId(db: D1Database, postId: number): Promise<number | null> {
+export async function getPostCategoryId(db: SqlDb, postId: number): Promise<number | null> {
   const row = await db
     .prepare('SELECT category_id FROM post_categories WHERE post_id = ?')
     .bind(postId)
@@ -752,7 +757,7 @@ export async function getPostCategoryId(db: D1Database, postId: number): Promise
 
 /* ---------------- 独立页面 ---------------- */
 
-export async function listPages(db: D1Database, opts: { status?: 'published' } = {}): Promise<PageRow[]> {
+export async function listPages(db: SqlDb, opts: { status?: 'published' } = {}): Promise<PageRow[]> {
   // 回收站过滤：导航/sitemap/后台页面列表都不展示已删行
   if (opts.status) {
     const { results } = await db
@@ -765,23 +770,23 @@ export async function listPages(db: D1Database, opts: { status?: 'published' } =
   return results ?? []
 }
 
-export async function getPage(db: D1Database, slug: string): Promise<PageRow | null> {
+export async function getPage(db: SqlDb, slug: string): Promise<PageRow | null> {
   // 回收站过滤：/about 与 /page/:slug 已删即 404（about 走 legacy settings 回退分支）
   return db.prepare('SELECT * FROM pages WHERE slug = ? AND deleted_at IS NULL').bind(slug).first<PageRow>()
 }
 
-export async function getPageById(db: D1Database, id: number): Promise<PageRow | null> {
+export async function getPageById(db: SqlDb, id: number): Promise<PageRow | null> {
   // 不含 deleted_at 过滤：后台编辑/恢复按 id 直取
   return db.prepare('SELECT * FROM pages WHERE id = ?').bind(id).first<PageRow>()
 }
 
 /** slug 查重（posts 同款递增后缀），excludeId 供编辑时排除自身 */
-export async function uniquePageSlug(db: D1Database, base: string, excludeId?: number): Promise<string> {
+export async function uniquePageSlug(db: SqlDb, base: string, excludeId?: number): Promise<string> {
   return uniqueSlugIn(db, 'pages', base, excludeId)
 }
 
 /** sitemap 用的已发布页面（含更新时间） */
-export async function listSitemapPages(db: D1Database): Promise<{ slug: string; updated_at: number }[]> {
+export async function listSitemapPages(db: SqlDb): Promise<{ slug: string; updated_at: number }[]> {
   const { results } = await db
     .prepare("SELECT slug, updated_at FROM pages WHERE status = 'published' AND deleted_at IS NULL")
     .all<{ slug: string; updated_at: number }>()
@@ -789,7 +794,7 @@ export async function listSitemapPages(db: D1Database): Promise<{ slug: string; 
 }
 
 /** 批量取一组文章的分类名（后台列表展示用）：{postId: name} */
-export async function categoryNameMap(db: D1Database, postIds: number[]): Promise<Map<number, string>> {
+export async function categoryNameMap(db: SqlDb, postIds: number[]): Promise<Map<number, string>> {
   if (!postIds.length) return new Map()
   const ph = postIds.map(() => '?').join(',')
   const { results } = await db
@@ -895,7 +900,7 @@ export function weiboTopicList(row: Pick<WeiboRow, 'topics'>): string[] {
 }
 
 /** 已发布微博的话题聚合（前台话题条用）：按出现次数倒序，取前 20 个 */
-export async function listWeiboTopics(db: D1Database): Promise<{ name: string; count: number }[]> {
+export async function listWeiboTopics(db: SqlDb): Promise<{ name: string; count: number }[]> {
   const { results } = await db
     .prepare("SELECT topics FROM weibo WHERE status = 'published' AND deleted_at IS NULL LIMIT 1000")
     .all<{ topics: string }>()
@@ -938,7 +943,7 @@ function weiboConditions(opts: { status?: 'published' | 'draft' | 'all'; topic?:
 }
 
 export async function listWeibo(
-  db: D1Database,
+  db: SqlDb,
   opts: {
     status?: 'published' | 'draft' | 'all'
     page?: number
@@ -990,7 +995,7 @@ const WB_PUB_COUNT_KEY = 'wbPubCount'
 
 /** 重算并落库已发布微博总数（= listWeibo 公开口径的 COUNT）：每晚备份 cron 校准一次防增量漂移；
  *  整站包导入 / 清空本站也各调一次（这些路径绕过单条写入口） */
-export async function recountWeiboCount(db: D1Database): Promise<void> {
+export async function recountWeiboCount(db: SqlDb): Promise<void> {
   const r = await db
     .prepare("SELECT COUNT(*) AS n FROM weibo WHERE deleted_at IS NULL AND status = 'published'")
     .first<{ n: number }>()
@@ -1003,7 +1008,7 @@ export async function recountWeiboCount(db: D1Database): Promise<void> {
 
 /** 增减记账位（写路径调用）：键缺失时是 no-op（留给热路径首次渲染播种）。调用方保证
  *  delta 与「该语句执行时刻」的行状态一致——发布跃迁 +1 / 转回草稿 -1 */
-export async function bumpWeiboCount(db: D1Database, delta: number): Promise<void> {
+export async function bumpWeiboCount(db: SqlDb, delta: number): Promise<void> {
   if (!delta) return
   await db
     .prepare(`UPDATE settings SET value = CAST(CAST(value AS INTEGER) + CAST(? AS INTEGER) AS TEXT) WHERE key = '${WB_PUB_COUNT_KEY}'`)
@@ -1015,7 +1020,7 @@ export async function bumpWeiboCount(db: D1Database, delta: number): Promise<voi
 /** 按微博 id 条件增减：EXISTS 在该语句执行时刻求值——软删**前**传 -1（行还活着）、
  *  恢复**后**传 +1（行已复活）；行不存在 / 非已发布 / 键未播种都自动 no-op，
  *  省一次 getWeiboById 前置查询 */
-export async function bumpWeiboCountById(db: D1Database, delta: number, id: number): Promise<void> {
+export async function bumpWeiboCountById(db: SqlDb, delta: number, id: number): Promise<void> {
   if (!delta) return
   await db
     .prepare(
@@ -1036,7 +1041,7 @@ export async function bumpWeiboCountById(db: D1Database, delta: number, id: numb
  * 目标不存在 / 非已发布 / 不在 topic 筛选范围内时返回 null，调用方回退常规分页。
  */
 export async function locateWeiboPage(
-  db: D1Database,
+  db: SqlDb,
   id: number,
   opts: { limit?: number; topic?: string; afterTs?: number } = {}
 ): Promise<number | null> {
@@ -1064,7 +1069,7 @@ export async function locateWeiboPage(
   return Math.floor((rank?.n ?? 0) / limit) + 1
 }
 
-export async function getWeiboById(db: D1Database, id: number): Promise<WeiboRow | null> {
+export async function getWeiboById(db: SqlDb, id: number): Promise<WeiboRow | null> {
   // 回收站过滤：公开微博评论接口靠 status 应用层兜底，已删行必须查不到（后台编辑走列表页入口，不直取已删行）
   return db.prepare('SELECT * FROM weibo WHERE id = ? AND deleted_at IS NULL').bind(id).first<WeiboRow>()
 }
@@ -1073,7 +1078,7 @@ export async function getWeiboById(db: D1Database, id: number): Promise<WeiboRow
  *  只回「公开可见」的行——回收站、草稿、站点可见窗口外一律不返回（调用方拿不到就渲染
  *  「引用的微博已不可见」占位）：引用卡是被引用内容的第二条展示通路，口径必须与列表页一致，
  *  否则删掉的/藏起来的正文能从这里被翻出来。afterTs 传列表页同一份 cutoff。 */
-export async function weiboQuoteMap(db: D1Database, ids: number[], afterTs = 0): Promise<Map<number, WeiboRow>> {
+export async function weiboQuoteMap(db: SqlDb, ids: number[], afterTs = 0): Promise<Map<number, WeiboRow>> {
   const uniq = [...new Set(ids.filter((n) => Number.isFinite(n) && n > 0))]
   if (!uniq.length) return new Map()
   const ph = uniq.map(() => '?').join(',')
@@ -1093,7 +1098,7 @@ export async function weiboQuoteMap(db: D1Database, ids: number[], afterTs = 0):
  *  UPDATE 与回读，未命中回 0——与「不存在」同响应，不透露存在性）。
  *  table/col 只来自调用点字面量，无注入面 */
 export async function likeDelta(
-  db: D1Database,
+  db: SqlDb,
   table: 'posts' | 'weibo',
   col: 'slug' | 'id',
   key: string,
@@ -1117,7 +1122,7 @@ export async function likeDelta(
 /** 批量取一组微博的已审核评论数：{weiboId: count}。
  *  INDEXED BY 是硬约束（生产实测 2026-10-15）：不带它时规划器误选 idx_comments_status，
  *  每次全表扫全部已审评论；强制走 weibo_id 索引后十次精准 seek。索引由 ensureSchema 兜底建 */
-export async function weiboCommentCountMap(db: D1Database, weiboIds: number[]): Promise<Map<number, number>> {
+export async function weiboCommentCountMap(db: SqlDb, weiboIds: number[]): Promise<Map<number, number>> {
   if (!weiboIds.length) return new Map()
   const ph = weiboIds.map(() => '?').join(',')
   const { results } = await db
@@ -1131,7 +1136,7 @@ export async function weiboCommentCountMap(db: D1Database, weiboIds: number[]): 
 
 /** 批量取一组文章的已审核评论数：{postId: count}（列表页一次带全，替代逐篇 COUNT 的 N+1）。
  *  INDEXED BY 同 weiboCommentCountMap：防规划器误选 idx_comments_status 全表扫 */
-export async function postCommentCountMap(db: D1Database, postIds: number[]): Promise<Map<number, number>> {
+export async function postCommentCountMap(db: SqlDb, postIds: number[]): Promise<Map<number, number>> {
   if (!postIds.length) return new Map()
   const ph = postIds.map(() => '?').join(',')
   const { results } = await db
@@ -1152,7 +1157,7 @@ export interface ListFriendLinksResult {
 }
 
 /** 友链列表：sort 升序、同序号按创建先后；pending 为待审核数（后台角标用） */
-export async function listFriendLinks(db: D1Database, opts: { status?: 'approved' | 'pending' | 'all' } = {}): Promise<ListFriendLinksResult> {
+export async function listFriendLinks(db: SqlDb, opts: { status?: 'approved' | 'pending' | 'all' } = {}): Promise<ListFriendLinksResult> {
   const where = opts.status && opts.status !== 'all' ? 'WHERE status = ?' : ''
   const [listRes, pendingRes] = await Promise.all([
     db
@@ -1165,7 +1170,7 @@ export async function listFriendLinks(db: D1Database, opts: { status?: 'approved
   return { items, total: items.length, pending: pendingRes?.n ?? 0 }
 }
 
-export async function getFriendLinkById(db: D1Database, id: number): Promise<FriendLinkRow | null> {
+export async function getFriendLinkById(db: SqlDb, id: number): Promise<FriendLinkRow | null> {
   return db.prepare('SELECT * FROM friend_links WHERE id = ?').bind(id).first<FriendLinkRow>()
 }
 
@@ -1398,12 +1403,12 @@ export const SCHEMA_INDEXES = [
 
 /** 表列清单（PRAGMA table_info）：ensureSchema 迁移与整站包版本比对共用。
  *  调用方只传 BUNDLE_TABLES / SCHEMA_COLUMNS 里的固定表名（非用户输入），无注入面 */
-export async function tableColumns(db: D1Database, table: string): Promise<Set<string>> {
+export async function tableColumns(db: SqlDb, table: string): Promise<Set<string>> {
   const { results } = await db.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>()
   return new Set((results ?? []).map((r) => r.name))
 }
 
-export async function ensureSchema(db: D1Database): Promise<void> {
+export async function ensureSchema(db: SqlDb): Promise<void> {
   const cols = new Map<string, Set<string>>()
   for (const { table } of SCHEMA_COLUMNS) {
     if (!cols.has(table)) cols.set(table, await tableColumns(db, table))
@@ -1435,6 +1440,27 @@ export async function ensureSchema(db: D1Database): Promise<void> {
       await db.prepare(ddl).run()
     } catch {
       /* 触发器已存在 */
+    }
+  }
+  // 页脚文案去 Cloudflare 化（2026-12-14）：settings 里存的是**值**，改 DEFAULT_SETTINGS 对
+  // 已装好的站无效——线上两个站会一直挂着「住在 Cloudflare 上」，而这句话从 2026-11 起就是
+  // 假话（业务代码全跑在站长自己的服务器上，CF 只做 DNS + CDN）。这里只替换「恰好等于旧出厂
+  // 文案」的值，站长自己写过的页脚一个字不碰；记账位 footerTextMoved 保证只跑一次，异常不记账、
+  // 下个冷启动重试（与 searchTextSeeded / ftsSeeded 同款口径）。
+  const footerMoved = await db
+    .prepare("SELECT value FROM settings WHERE key = 'footerTextMoved'")
+    .first<{ value: string }>()
+  if (!footerMoved) {
+    try {
+      await db
+        .prepare('UPDATE settings SET value = ? WHERE key = ? AND value = ?')
+        .bind(DEFAULT_SETTINGS.footerText, 'footerText', LEGACY_FOOTER_TEXT)
+        .run()
+      await db
+        .prepare("INSERT INTO settings (key, value) VALUES ('footerTextMoved', '1') ON CONFLICT(key) DO UPDATE SET value = '1'")
+        .run()
+    } catch {
+      /* 并发冷启动撞车等：不记账，下次再试 */
     }
   }
   // 搜索语料换血（2026-12 搜索污染事故）：旧 FTS 语料是 posts.content 原文，HTML 标签里的
@@ -1567,7 +1593,7 @@ export async function ensureSchema(db: D1Database): Promise<void> {
 
 /** 页脚「站点足迹」统计：累计已发布篇数 / 正文字符量 / 最早发文时间（北京年口径）。
  * 每晚备份 cron 刷新一次 + 冷启动首次播种（键缺失时），页脚名片读 settings.siteFoot */
-export async function refreshFootStats(db: D1Database): Promise<void> {
+export async function refreshFootStats(db: SqlDb): Promise<void> {
   const row = await db
     .prepare(
       "SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(content)), 0) AS c, COALESCE(MIN(COALESCE(published_at, created_at)), 0) AS since FROM posts WHERE status = 'published' AND deleted_at IS NULL"
@@ -1580,14 +1606,14 @@ export async function refreshFootStats(db: D1Database): Promise<void> {
   await invalidateSharedSettings(db)
 }
 
-export async function countUsers(db: D1Database): Promise<number> {
+export async function countUsers(db: SqlDb): Promise<number> {
   const r = await db.prepare('SELECT COUNT(*) AS n FROM users').first<{ n: number }>()
   return r?.n ?? 0
 }
 
-export async function seedWelcomePost(db: D1Database, authorId: number): Promise<void> {
+export async function seedWelcomePost(db: SqlDb, authorId: number): Promise<void> {
   const now = Date.now()
-  const content = `<p>你好呀，这是你博客号的第一篇文章 👋</p><p>微信有<strong>公众号</strong>，你有<strong>博客号</strong>——不用申请、不用排队，注册账号的那一刻它就归你了，而且完全住在 <strong>Cloudflare</strong> 上：网页由 Workers 渲染，文字存进 D1，图片传到 R2，全世界的访客都很快，每月免费额度足够你写很多年。</p><h2>写作，就要轻松</h2><p>打开 <a href="/admin/">后台</a>，像写公众号一样写：标题、正文、封面、标签都在一屏里；截图直接 <strong>Ctrl/⌘ + V</strong> 粘贴进正文，图片自动传到你的 R2 图床。</p><blockquote>博客号，博客好。写作最好的状态：像发动态一样轻，像写文章一样认真。</blockquote><h3>试试这些</h3><ul><li>粘贴一张截图，体验自动上传</li><li>点右上角「体检」，检查排版是否符合微信排版规范</li><li>在「设置」里换一套主题：微信公众号风 / 纸墨 / 极简 / 夜航 / 手账 / 比特币 / 小红书</li></ul><p>现在，删掉这篇文章，写下属于你的第一篇吧。</p>`
+  const content = `<p>你好呀，这是你博客号的第一篇文章 👋</p><p>微信有<strong>公众号</strong>，你有<strong>博客号</strong>——不用申请、不用排队，注册账号的那一刻它就归你了，而且整站都跑在<strong>你自己的服务器</strong>上：网页由 Node 直接渲染，文字存进 SQLite，图片落在自己的磁盘，域名与 CDN 之外的事都归你说了算。</p><h2>写作，就要轻松</h2><p>打开 <a href="/admin/">后台</a>，像写公众号一样写：标题、正文、封面、标签都在一屏里；截图直接 <strong>Ctrl/⌘ + V</strong> 粘贴进正文，图片自动传进你的图床。</p><blockquote>博客号，博客好。写作最好的状态：像发动态一样轻，像写文章一样认真。</blockquote><h3>试试这些</h3><ul><li>粘贴一张截图，体验自动上传</li><li>点右上角「体检」，检查排版是否符合微信排版规范</li><li>在「设置」里换一套主题：微信公众号风 / 极简</li></ul><p>现在，删掉这篇文章，写下属于你的第一篇吧。</p>`
   // OR IGNORE：slug 已存在（例如线上已手动播种过）时静默跳过，保证首次创建管理员永不失败
   await db
     .prepare(

@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url'
 // 回调版语义相同且两参/三参都稳定
 import { Readable, pipeline } from 'node:stream'
 
-import xwblog from '../src/index'
+import { app as siteApp, handleScheduled } from '../src/index'
 import { assetVersion, injectAdminAssetVersion, setAssetVersion, VERSIONED_ASSET_PATHS } from '../src/assets'
 import { ensureSchema } from '../src/db'
 import { createD1 } from './shims/d1'
@@ -540,7 +540,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, tenan
     body: hasBody ? (Readable.toWeb(req) as never) : undefined,
     duplex: 'half',
   } as RequestInit)
-  const appRes = await xwblog.fetch(appReq, tenant.env as never, execCtx)
+  const appRes = await siteApp.fetch(appReq, tenant.env as never, execCtx)
   sendToNode(req, res, appRes, proto === 'https')
   console.log(`[http] ${req.method} ${host}${url.pathname} ${appRes.status} ${Date.now() - started}ms`)
 }
@@ -569,7 +569,7 @@ function startCron(tenants: Map<string, Tenant>) {
     }
     for (const t of tenants.values()) {
       try {
-        await xwblog.scheduled(controller as never, t.env as never, execCtx)
+        await handleScheduled(controller as never, t.env as never, execCtx)
       } catch (e) {
         console.error(`[cron:${t.host}]`, e)
       }

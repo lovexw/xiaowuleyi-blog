@@ -1,14 +1,14 @@
 # 博客号 Docker 自托管（docker-poc/）
 
-> **与 Cloudflare 版共用同一份业务代码**（根目录 `src/`）：全部适配都收在本目录
-> （`server.ts` 与 `shims/`），不修改主代码任何文件、不动根 `package.json` /
-> `tsconfig.json`、不装任何新依赖进主工程；不想要 Docker 方案时删掉本目录即可，
-> 主工程零残留。
+> **这里是生产运行时**：业务代码在根目录 `src/`（与冻结的 Worker 形态共用同一份），
+> 全部适配都收在本目录（`server.ts` 与 `shims/`），不修改主代码任何文件、不动根
+> `package.json` / `tsconfig.json`。2026-12-14 起业务侧的类型契约也归自有：`Env` 只声明
+> `SqlDb` / `BlobStore`（`src/types.ts`），Workers 的形状转换退到 `src/worker.ts`。
 
 ## 这是什么
 
-把跑在 Cloudflare Workers（D1 + R2）上的博客号，**业务代码零改动**地搬到一个
-普通 Node 进程里，单进程按域名跑多个完全独立的博客站——一台服务器托管 N 个博客。
+把根目录 `src/` 那份业务代码**零改动**地跑进一个普通 Node 进程里，
+单进程按域名跑多个完全独立的博客站——一台服务器托管 N 个博客。
 Cloudflare 在这个架构里只做 DNS + CDN，不再运行代码。已在甲骨文 ARM 实机全链路
 排练通过（选机、反代、灵活 SSL、验收 45 项，过程记录见 `REHEARSAL-REPORT.md`）。
 

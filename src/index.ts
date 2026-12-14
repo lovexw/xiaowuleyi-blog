@@ -22,7 +22,7 @@ import { purgeVisits } from './stats'
 import { mimeOfKey, variantBaseKey } from './store'
 import { purgeTrash } from './trash'
 import { recountWeiboCount, refreshFootStats, refreshOnThisDay } from './db'
-import type { Env, SessionUser } from './types'
+import type { Env, SessionUser, SqlDb } from './types'
 import { fmtDate, siteVisibleCutoff, weiboVisibleCutoff } from './utils'
 
 const app = new Hono<{ Bindings: Env; Variables: { user: SessionUser | null; announce?: AnnounceBar } }>()
@@ -34,8 +34,8 @@ const CSP_GO = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; 
 // docker-poc 单进程多租户共用同一份模块，单例会让第一个租户之后的全部租户在
 // 请求/cron 路径上跳过 ensureSchema（租户库各自需要各自的增量迁移）；
 // Workers 形态每 isolate 一个 db 实例，行为不变（2026-11 审计 P3-10）
-const schemaReadyByDb = new WeakMap<D1Database, Promise<void>>()
-function ensureSchemaOnce(db: D1Database): Promise<void> {
+const schemaReadyByDb = new WeakMap<SqlDb, Promise<void>>()
+function ensureSchemaOnce(db: SqlDb): Promise<void> {
   let p = schemaReadyByDb.get(db)
   if (!p) {
     p = ensureSchema(db).catch((err) => {
@@ -462,40 +462,47 @@ app.onError((err, c) => {
   return c.text('服务开小差了，请稍后再试。', 500)
 })
 
-// fetch：站点与 API；scheduled：Cron Trigger——先扫定时发布（每分钟），
-// 每晚备份时间点顺带跑备份（见 wrangler.jsonc triggers.crons）
-export default {
-  fetch: (req: Request, env: Env, ctx: ExecutionContext) => app.fetch(req, env, ctx),
-  scheduled: (controller: ScheduledController, env: Env, ctx: ExecutionContext) => {
-    // 备份 cron 是 "30 16 * * *"（北京时间 00:30）；其余每分钟触发只做定时发布扫描。
-    // cron 可能落在从未处理过请求的 isolate：先补齐 schema，否则冷启动库上
-    // 定时发布/备份会因缺列缺表而报错。
-    const isBackupCron = controller.cron === '30 16 * * *'
-    return ctx.waitUntil(
-      (async () => {
-        try {
-          await ensureSchemaOnce(env.DB)
-        } catch (e) {
-          // 迁移失败不阻塞 cron：后续查询自会报错并走各自的兜底提醒
-          console.error('ensureSchema (cron) failed:', e)
-        }
-        await runScheduledPublish(env)
-        if (isBackupCron) {
-          await scheduledBackup(controller, env)
-          // 访客日志滚动清理：visit_log 是日志类数据不进备份，只在这里按保留期删
-          await purgeVisits(env.DB).catch((e) => console.error('purgeVisits failed:', e))
-          // 爬虫日志滚动清理：bot_log 同为日志类数据不进备份（src/bots.ts）
-          await purgeBots(env.DB).catch((e) => console.error('purgeBots failed:', e))
-          // 回收站滚动清理：到期（30 天）的软删行彻底删除并级联评论（src/trash.ts）
-          await purgeTrash(env.DB).catch((e) => console.error('purgeTrash failed:', e))
-          // 页脚「站点足迹」统计夜更（db.ts refreshFootStats，页脚名片读 settings.siteFoot）
-          await refreshFootStats(env.DB).catch((e) => console.error('refreshFootStats failed:', e))
-          // 派生记账位夜更校准（2026-10-18 读放大治理）：wbPubCount 对增量计数做全量校准防漂移；
-          // onThisDay 顺带重算，覆盖当天对往年内容的编辑（首页渲染平时只读快照不查询）
-          await recountWeiboCount(env.DB).catch((e) => console.error('recountWeiboCount failed:', e))
-          await refreshOnThisDay(env.DB).catch((e) => console.error('refreshOnThisDay failed:', e))
-        }
-      })()
-    )
-  },
+/* ---------------- 导出面：运行时无关 ----------------
+ * 这里只交出两样东西——Hono app 与定时任务处理函数。跑在哪由适配层决定：
+ *   - 生产（唯一形态）：docker-poc/server.ts 直接 app.fetch(req, env, ctx) + handleScheduled
+ *   - 冻结的 Worker 形态：src/worker.ts 把它们包成 { fetch, scheduled }（wrangler 本地自检用）
+ * 之前默认导出的就是 Workers 的 { fetch, scheduled }，等于让「跑在哪」决定业务入口形状。
+ */
+export { app }
+
+/** 定时任务：先扫定时发布（每分钟一次），备份窗口顺带跑备份与各类滚动清理 */
+export function handleScheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<unknown> {
+  // 备份 cron 是 "30 16 * * *"（北京时间 00:30）；其余每分钟触发只做定时发布扫描。
+  // cron 可能落在从未处理过请求的 isolate：先补齐 schema，否则冷启动库上
+  // 定时发布/备份会因缺列缺表而报错。
+  const isBackupCron = controller.cron === '30 16 * * *'
+  // waitUntil 的返回值是 void，但真正的工作是一个 promise：先交给 waitUntil（Worker 形态
+  // 允许请求结束后继续跑），再把同一个 promise 返回——Node 适配层的 await 因此能真正等到
+  // 备份/清理跑完，而不是拿到一个已丢弃的 undefined。
+  const work = (async () => {
+    try {
+      await ensureSchemaOnce(env.DB)
+    } catch (e) {
+      // 迁移失败不阻塞 cron：后续查询自会报错并走各自的兜底提醒
+      console.error('ensureSchema (cron) failed:', e)
+    }
+    await runScheduledPublish(env)
+    if (isBackupCron) {
+      await scheduledBackup(controller, env)
+      // 访客日志滚动清理：visit_log 是日志类数据不进备份，只在这里按保留期删
+      await purgeVisits(env.DB).catch((e) => console.error('purgeVisits failed:', e))
+      // 爬虫日志滚动清理：bot_log 同为日志类数据不进备份（src/bots.ts）
+      await purgeBots(env.DB).catch((e) => console.error('purgeBots failed:', e))
+      // 回收站滚动清理：到期（30 天）的软删行彻底删除并级联评论（src/trash.ts）
+      await purgeTrash(env.DB).catch((e) => console.error('purgeTrash failed:', e))
+      // 页脚「站点足迹」统计夜更（db.ts refreshFootStats，页脚名片读 settings.siteFoot）
+      await refreshFootStats(env.DB).catch((e) => console.error('refreshFootStats failed:', e))
+      // 派生记账位夜更校准（2026-10-18 读放大治理）：wbPubCount 对增量计数做全量校准防漂移；
+      // onThisDay 顺带重算，覆盖当天对往年内容的编辑（首页渲染平时只读快照不查询）
+      await recountWeiboCount(env.DB).catch((e) => console.error('recountWeiboCount failed:', e))
+      await refreshOnThisDay(env.DB).catch((e) => console.error('refreshOnThisDay failed:', e))
+    }
+  })()
+  ctx.waitUntil(work)
+  return work
 }

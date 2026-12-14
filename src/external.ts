@@ -18,7 +18,7 @@ import { fireWeiboPublished } from './hooks'
 import { fetchWeiboLinkJson } from './linkmeta'
 import { siteBase } from './render'
 import { imageExtOf, MAX_UPLOAD_BYTES, saveUpload, sniffImageExt } from './store'
-import type { Env, SessionUser, SettingsMap, WeiboRow } from './types'
+import type { Env, SessionUser, SettingsMap, SqlDb, WeiboRow } from './types'
 import { excerpt, extractWeiboTopics } from './utils'
 
 const TG_FILE_LIMIT = 20 * 1024 * 1024 // Bot API getFile 上限 20MB
@@ -80,7 +80,7 @@ async function sleep(ms: number) {
 /* ---------------- 落库 / 存图（与后台发布器同一套约束） ---------------- */
 
 /** 开放 API / TG 机器人 / MCP（src/mcp.ts）三路共用的微博落库 */
-export async function insertWeibo(db: D1Database, content: string, images: string[], status: 'published' | 'draft'): Promise<WeiboRow> {
+export async function insertWeibo(db: SqlDb, content: string, images: string[], status: 'published' | 'draft'): Promise<WeiboRow> {
   const now = Date.now()
   // 链接卡：正文第一个外链的 OG 摘要（与后台发布器同一套抓取，见 src/linkmeta.ts）。
   // 放在这里而不是各调用点，是因为 TG 机器人 / 开放 API / 后台三条路都汇到这一个落库函数
@@ -415,7 +415,7 @@ interface TgBufferRow {
 const GROUP_QUIET_MS = 2500 // 缓冲这么多毫秒没有新图就发布
 const GROUP_RETRY = 8 // 最多轮询次数（3s × 8，远小于 waitUntil 30s）
 
-async function upsertGroupBuffer(db: D1Database, groupId: string, content: string, imageUrl: string, status: 'published' | 'draft', chatId: string) {
+async function upsertGroupBuffer(db: SqlDb, groupId: string, content: string, imageUrl: string, status: 'published' | 'draft', chatId: string) {
   await db
     .prepare(
       `INSERT INTO tg_buffer (media_group_id, content, images, status, chat_id, updated_at)

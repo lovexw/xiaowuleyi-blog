@@ -129,7 +129,7 @@ import { getBotStats } from './bots'
 import { fetchLinkMeta, fetchWeiboLinkJson, fetchableUrl } from './linkmeta'
 import { BROWSER_UA, buildCardHtml, coverProxyHostOk, coverReferer, fetchDoubanDetail, probeRelay, resolveCardCover, sanitizeMediaItem, searchMedia, subjectIdFromUrl, validateRelay, type MediaItem } from './douban'
 import { THEMES } from './themes/registry'
-import type { CommentRow, Env, PostRow, SessionUser, SettingsMap } from './types'
+import type { CommentRow, Env, PostRow, SessionUser, SettingsMap, SqlDb, SqlStatement } from './types'
 import { appendOldSlug, clampInt, cleanDisabledPlugins, cleanSlug, excerpt, extractWeiboTopics, fmtDateCN, isValidQQ, jsonItemLikePattern, LIST_RANGES, listRangeCutoff, normalizeLinkUrl, pageWindowCutoff, plainText, sha256Hex, siteVisibleCutoff, slugify, weiboVisibleCutoff } from './utils'
 
 type AppEnv = { Bindings: Env; Variables: { user: SessionUser } }
@@ -1622,7 +1622,7 @@ api.post('/admin/trash/purge', async (c) => {
     table = trashTable(body.type)
     if (!table) return jsonError('未知的回收站类型')
   }
-  const stmts: D1PreparedStatement[] = []
+  const stmts: SqlStatement[] = []
   if (!table || table === 'posts') {
     stmts.push(
       c.env.DB.prepare('DELETE FROM comments WHERE post_id IN (SELECT id FROM posts WHERE deleted_at IS NOT NULL)'),
@@ -2358,7 +2358,7 @@ api.post('/admin/import/wxr', async (c) => {
   }
 
   // 文章 → 分类关联
-  const catLinks: D1PreparedStatement[] = []
+  const catLinks: SqlStatement[] = []
   for (const p of m.posts) {
     const postId = postIdByWp.get(p.wpId)
     if (!postId) continue
@@ -2953,7 +2953,7 @@ api.post('/public/guestbook', async (c) =>
 /** 页面口径的可见窗口 cutoff（公开 API 与 renderPost / renderWeibo 对齐）：
  *  窗口关闭恒 0、不查会话；开启时豁免规则走 utils.pageWindowCutoff（管理员豁免仅文章、
  *  「不限制会员」的会员豁免），两个会话都懒查——绝大多数站没开窗口，零开销 */
-async function pageVisibleCutoff(db: D1Database, req: Request, settings: Awaited<ReturnType<typeof getSettings>>, kind: 'posts' | 'weibo'): Promise<number> {
+async function pageVisibleCutoff(db: SqlDb, req: Request, settings: Awaited<ReturnType<typeof getSettings>>, kind: 'posts' | 'weibo'): Promise<number> {
   const base = kind === 'weibo' ? weiboVisibleCutoff(settings) : siteVisibleCutoff(settings)
   if (!base) return 0
   const admin = kind === 'posts' ? !!(await getSessionUser(db, req)) : false

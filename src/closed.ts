@@ -3,6 +3,7 @@
  * 独立成模块（而非写在 index.ts）是为了让 tests/site-status.test.ts 能在 Node 里直接单测——
  * index.ts 会级联导入主题 CSS，Worker 的 Text 规则认、Node 测试环境加载不了。
  */
+import type { SqlDb } from './types'
 import { getSessionUser } from './auth'
 import { getSettings } from './db'
 import { renderClosedPage } from './render'
@@ -25,7 +26,7 @@ export function closedBypassPath(path: string): boolean {
 
 /** 返回 null 表示放行；否则返回闭站响应（页面 503 HTML / API 503 JSON）。
  *  已登录管理员不拦截——关站后自己仍可全站浏览检查 */
-export async function siteClosedResponse(db: D1Database, req: Request, path: string): Promise<Response | null> {
+export async function siteClosedResponse(db: SqlDb, req: Request, path: string): Promise<Response | null> {
   if (closedBypassPath(path)) return null
   const settings = await getSettings(db)
   if (settings.siteClosed !== '1') return null

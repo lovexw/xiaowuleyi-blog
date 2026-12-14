@@ -4,6 +4,7 @@
  * 独立成模块（同 src/closed.ts 的理由）：不依赖 hono / 主题，Node 测试可直接导入。
  * 铁律：三表的新增业务查询必须带 deleted_at IS NULL（例外清单见 AGENTS.md 回收站节）。
  */
+import type { SqlDb } from './types'
 import { clampInt } from './utils'
 
 /** 回收站保留天数：到期由每晚备份 cron 顺带彻底清除（src/index.ts scheduled()），到期前数据仍在每日备份里 */
@@ -57,7 +58,7 @@ function trashSelect(table: TrashTable): string {
 
 /** 回收站列表（后台「回收站」页）：type 缺省 = 三表合并，按删除时间倒序分页 */
 export async function listTrash(
-  db: D1Database,
+  db: SqlDb,
   opts: { type?: TrashTable | null; page?: number } = {}
 ): Promise<ListTrashResult> {
   const page = clampInt(opts.page, 1, 1000, 1)
@@ -88,7 +89,7 @@ export async function listTrash(
 /** 到期彻底清除：每晚备份 cron 调用（src/index.ts scheduled()）。级联子查询先清评论/分类关联再删主行，
  *  一个 batch 事务内完成；返回清除的总行数（仅日志用途；因 FTS 删除触发器会计入索引删除行，
  *  posts/weibo 部分约为实际条数的 2 倍——只看趋势勿当精确值） */
-export async function purgeTrash(db: D1Database, now = Date.now()): Promise<number> {
+export async function purgeTrash(db: SqlDb, now = Date.now()): Promise<number> {
   const cutoff = now - TRASH_RETENTION_DAYS * 86_400_000
   const postCond = 'deleted_at IS NOT NULL AND deleted_at < ?'
   const results = await db.batch([

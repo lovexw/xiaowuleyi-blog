@@ -66,7 +66,7 @@ import { extractOgImage, sanitizeHtml } from './sanitize'
 import { canEverUnlock, canRead, gateFormHtml, GATE_COOKIE, GATE_CSS, gateHashesOf, normalizeAccess, protectedDescription } from './protect'
 import { renderPostContentHtml } from './hooks'
 import { getTheme } from './themes/registry'
-import type { Env, PostRow, SessionUser, SettingsMap, WeiboRow } from './types'
+import type { Env, PostRow, SessionUser, SettingsMap, SqlDb, WeiboRow } from './types'
 import { packMatrix, qrMatrix } from './qrcode'
 import { clampInt, esc, excerpt, siteVisibleCutoff, weiboVisibleCutoff } from './utils'
 import { analyticsOrigin, breadcrumbJsonLd, contentSignalValue, isSpeculativeRequest, readAiPolicy } from './seo'
@@ -236,7 +236,7 @@ function themePageHtml(theme: ReturnType<typeof getTheme>, d: Parameters<typeof 
 /** 引用块批量补齐（首页微博流 / 搜索结果 / 微博页三处共用）：整页只查一次 weiboQuoteMap，
  *  而不是每条引用各查一次。拿不到可见行（回收站 / 草稿 / 窗口外）就回 gone 占位——
  *  引用卡是被引用内容的第二条展示通路，可见性口径必须与列表页完全一致。 */
-async function quoteLookup(db: D1Database, rows: WeiboRow[], afterTs: number) {
+async function quoteLookup(db: SqlDb, rows: WeiboRow[], afterTs: number) {
   const map = await weiboQuoteMap(
     db,
     rows.map((w) => w.quote_id),

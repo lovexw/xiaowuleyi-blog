@@ -17,6 +17,7 @@
  * pages.ts 通过 `X-Page-TTL` 响应头交给 pagecache.ts 消费（存边缘副本时用它当 max-age，
  * 不泄漏给浏览器）。公告的任何写操作本身还会 purge 全站页面缓存，保存即生效。
  */
+import type { SqlDb } from './types'
 import { esc } from './utils'
 
 /** 单条正文上限（按码点算，中英混排都按「看得见的字」计数） */
@@ -231,7 +232,7 @@ function tsOf(v: unknown): number {
 const COLUMNS = 'id, content, link_url, link_text, kind, level, status, starts_at, ends_at, created_at, updated_at'
 
 /** 后台列表：新建的排前面（公告是少量配置，不排序也不分页） */
-export async function listAnnouncements(db: D1Database): Promise<AnnouncementRow[]> {
+export async function listAnnouncements(db: SqlDb): Promise<AnnouncementRow[]> {
   const { results } = await db
     .prepare(`SELECT ${COLUMNS} FROM announcements ORDER BY id DESC LIMIT ?`)
     .bind(ANNOUNCE_LIST_LIMIT)
@@ -240,7 +241,7 @@ export async function listAnnouncements(db: D1Database): Promise<AnnouncementRow
 }
 
 /** 前台渲染要的「已发布」全集：可见性判定与时间边界计算共用一份，别在别处再查一次 */
-export async function listPublishedAnnouncements(db: D1Database): Promise<AnnouncementRow[]> {
+export async function listPublishedAnnouncements(db: SqlDb): Promise<AnnouncementRow[]> {
   const { results } = await db
     .prepare(`SELECT ${COLUMNS} FROM announcements WHERE status = 'published' ORDER BY id DESC LIMIT ?`)
     .bind(ANNOUNCE_LIST_LIMIT)
@@ -248,12 +249,12 @@ export async function listPublishedAnnouncements(db: D1Database): Promise<Announ
   return results ?? []
 }
 
-export async function getAnnouncementById(db: D1Database, id: number): Promise<AnnouncementRow | null> {
+export async function getAnnouncementById(db: SqlDb, id: number): Promise<AnnouncementRow | null> {
   return db.prepare(`SELECT ${COLUMNS} FROM announcements WHERE id = ?`).bind(id).first<AnnouncementRow>()
 }
 
 /** 页面骨架一次拿齐：公告条 HTML + 缓存 TTL 提示（null = 不缩短） */
-export async function announceBarFor(db: D1Database, now: number): Promise<AnnounceBar> {
+export async function announceBarFor(db: SqlDb, now: number): Promise<AnnounceBar> {
   const rows = await listPublishedAnnouncements(db)
   const items = activeAnnouncements(rows, now)
   return { html: announcementBarHtml(items), count: items.length, ttl: announceCacheTtlHint(rows, now) }

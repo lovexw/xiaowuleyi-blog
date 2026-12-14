@@ -3,7 +3,7 @@ import { SESSION_COOKIE } from './auth'
 import { getSettings, PAGE_CACHE_EPOCH_KEY, saveSettings } from './db'
 import { nodeMemoryCache } from './memory-cache'
 import { GATE_COOKIE } from './protect'
-import type { Env, SessionUser } from './types'
+import type { Env, SessionUser, SqlDb } from './types'
 
 /* ---------------- 页面边缘缓存（公开面 · 匿名访客 30 分钟副本） ----------------
  * 单文件自洽模块（同 protect.ts / closed.ts 三件套口径），Node 测试可直接导入。
@@ -129,7 +129,7 @@ export function normalizeCacheQuery(sp: URLSearchParams): string | null {
 
 /** 一键清理：换 pageCacheEpoch，旧边缘副本整代作废（TTL 到期前不会再被命中）。
  *  与 saveSettings 的自动换代取 max(now, 旧值+1)：同一毫秒内连续两次也保证严格递增 */
-export async function purgePageCache(db: D1Database): Promise<void> {
+export async function purgePageCache(db: SqlDb): Promise<void> {
   const s = await getSettings(db)
   const old = Number(s[PAGE_CACHE_EPOCH_KEY] || 0)
   await saveSettings(db, { [PAGE_CACHE_EPOCH_KEY]: String(Math.max(Date.now(), old + 1)) })

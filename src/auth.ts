@@ -1,4 +1,4 @@
-import type { SessionUser } from './types'
+import type { SessionUser, SqlDb } from './types'
 import { sha256Hex } from './utils'
 
 const enc = new TextEncoder()
@@ -64,7 +64,7 @@ export function getCookie(req: Request, name: string): string | null {
   return null
 }
 
-export async function createSession(db: D1Database, userId: number): Promise<string> {
+export async function createSession(db: SqlDb, userId: number): Promise<string> {
   const token = randomToken(32)
   const expires = Date.now() + SESSION_TTL
   await db
@@ -82,7 +82,7 @@ export function clearSessionCookie(): string {
   return `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`
 }
 
-export async function getSessionUser(db: D1Database, req: Request): Promise<SessionUser | null> {
+export async function getSessionUser(db: SqlDb, req: Request): Promise<SessionUser | null> {
   const token = getCookie(req, SESSION_COOKIE)
   if (!token) return null
   return db
@@ -93,20 +93,20 @@ export async function getSessionUser(db: D1Database, req: Request): Promise<Sess
     .first<SessionUser>()
 }
 
-export async function destroySession(db: D1Database, req: Request): Promise<void> {
+export async function destroySession(db: SqlDb, req: Request): Promise<void> {
   const token = getCookie(req, SESSION_COOKIE)
   if (token) await db.prepare('DELETE FROM sessions WHERE token = ?').bind(await tokenHash(token)).run()
 }
 
 /** 清理已过期会话（随每晚备份 cron 跑一次即可），防止 sessions 表无限增长 */
-export async function purgeExpiredSessions(db: D1Database): Promise<void> {
+export async function purgeExpiredSessions(db: SqlDb): Promise<void> {
   await db.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()).run()
 }
 
 /** 改密码后踢掉其他设备：保留当前会话（改密码的人自己不能被登出去），其余全部失效。
  *  keepToken 是 Cookie 里的明文 token——落库存的是 SHA-256（tokenHash），比较前必须先哈希
  *  （拿明文直比恒不相等，会把「保留当前会话」写成「删光全部会话」） */
-export async function destroyOtherSessions(db: D1Database, userId: number, keepToken: string): Promise<void> {
+export async function destroyOtherSessions(db: SqlDb, userId: number, keepToken: string): Promise<void> {
   await db
     .prepare('DELETE FROM sessions WHERE user_id = ? AND token <> ?')
     .bind(userId, await tokenHash(keepToken))

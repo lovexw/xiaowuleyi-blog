@@ -4,7 +4,7 @@
 
 # 博客号 BlogHao
 
-**微信有公众号，你有博客号。** 写文章、发随手记、交朋友 · 零依赖、无构建链 · 一套代码跑 Node 或 Cloudflare
+**微信有公众号，你有博客号。** 写文章、发随手记、交朋友 · 零依赖、无构建链 · Node + SQLite 单机自托管（Cloudflare 只做 DNS / CDN）
 
 **在线示例：[https://blog.xiaowuleyi.com](https://blog.xiaowuleyi.com)**（作者小吴乐意自己的博客，由本系统驱动）
 
@@ -27,7 +27,7 @@
 
 ---
 
-博客号（BlogHao）是一款零依赖的轻博客引擎：后端只有一个 Hono，前台原生 JS，**没有构建链，改完即生效**——轻到换博客的人敢于自己读源码、自己改。最初为 Cloudflare 而写（Workers 渲染 + D1 + R2），现在长期运行在作者自己的甲骨文 ARM 服务器上（Node + SQLite + 本地磁盘），业务代码零改动。
+博客号（BlogHao）是一款零依赖的轻博客引擎：后端只有一个 Hono，前台原生 JS，**没有构建链，改完即生效**——轻到换博客的人敢于自己读源码、自己改。最初为 Cloudflare 而写（Workers 渲染 + D1 + R2），现在长期运行在作者自己的甲骨文 ARM 服务器上（Node + SQLite + 本地磁盘，实测同一份业务代码零改动搬过去）。**Cloudflare 如今只留两件事：域名解析与 CDN 反代（橙云），不再运行任何代码。**
 
 2.0 在「写文章」的基础上，整合了作者博客沉淀的一整套**日常记录与互动**能力：短内容的「微博 / 随手记」、楼中楼评论、友情链接、首页搜索与排序、公众号文章一键采集等，两套主题完整适配，手机端同样完整可用。
 
@@ -47,7 +47,7 @@
 | 🎨 **两套主题** | 微信公众号（明亮，两站在用）/ 极简（黑白灰大留白），后台「皮肤」页即点即换；外观变量（配色 / 字体 / 字号 / 圆角实时调）与自定义 CSS；主题即模块，开放注册 |
 | 🧩 **编辑器插件** | 后台「插件」页一键启停、粘贴 https 地址远程安装（无需重新部署），附插件市场精选目录；一个插件 = 一个 JS 文件，开放注册；另有随内核运行的服务端插件钩子（TG 频道同步、微博同步 Buffer、评论 Webhook、页脚注入、通用出站 Webhook、飞书 / 企业微信 / Bark 通知八个官方插件，并支持在后台为插件填配置） |
 | 🔐 **两档访问口令** | 文章可见性三选一：所有人 / 固定密码 / 会员密码。两把站级口令在后台统一维护（PBKDF2 哈希不回显），**改一次密码，那一档已解锁的人全部失效**；未解锁时正文一个字都不下发——RSS / JSON Feed / `/llms-full.txt` / `.md` 镜像 / 站内搜索一概不外泄 |
-| 🖼️ **R2 图床** | 图片视频私有存储，Worker 鉴权输出 + 长缓存 + ETag 304，媒体库可视化管理；上传前自动压缩并转 WebP（>150KB 或 >2000px，同画质比 JPEG 约再省三成、透明不丢，旧浏览器自动回退 JPEG/PNG）；EXIF / GPS 元数据自动抹除，手机照片的拍摄位置不随图公开 |
+| 🖼️ **图床（本地磁盘 / R2）** | 图片视频私有存储，服务端鉴权输出 + 长缓存 + ETag 304，媒体库可视化管理；上传前自动压缩并转 WebP（>150KB 或 >2000px，同画质比 JPEG 约再省三成、透明不丢，旧浏览器自动回退 JPEG/PNG）；EXIF / GPS 元数据自动抹除，手机照片的拍摄位置不随图公开 |
 | 🔒 **安全默认开启** | PBKDF2 / HttpOnly 会话 / CSRF 同源校验 / HTML 白名单净化 / 评论与友链蜜罐限流 / CSP |
 | ⚡ **快** | SSR 直出、主题 CSS 内联零额外请求、边缘节点全球分发 |
 | 📡 **自带生态件** | 全文 RSS、sitemap、robots.txt、OG 分享标签（可一键生成 1200×630 专属分享卡图）、JSON-LD 结构化数据、图片灯箱、每晚自动备份、服务器定时拉取自动部署（健康检查失败自动回滚） |
@@ -119,8 +119,8 @@ docker compose up --build -d     # 镜像约 70MB（node:26-alpine），数据�
 <summary><b>方式二：Cloudflare Workers 部署（⚠️ 已冻结，仅留档）</b></summary>
 
 这个项目最初完全跑在 Cloudflare 上：Workers 边缘渲染、D1 存字、R2 存图。**2026-11-05 起这条线冻结**——
-代码仍在（`wrangler.jsonc` 作参照实现保留），但不再更新、不保证还能跑通，平台接口变了也不会跟进。
-以下命令是冻结时的状态，仅供考古。
+业务代码仍在（`wrangler.jsonc` + `src/worker.ts` 那一层形状适配作参照实现保留，`npm run dev` / `npm run smoke` 本地自检仍用它），
+但不再更新、不保证还能跑通，平台接口变了也不会跟进。以下命令是冻结时的状态，仅供考古。
 
 > 前置：Node.js 18+、一个 Cloudflare 账号。完整版教程见 [docs/DEPLOY.md](docs/DEPLOY.md)（同样已冻结）。
 
@@ -165,13 +165,14 @@ npm run deploy
 ```bash
 npm install
 npm run db:init:local   # 初始化本地 D1（.wrangler/state，与线上互不影响）
-npm run dev             # http://127.0.0.1:8787
+npm run dev             # http://127.0.0.1:8787（冻结的 Worker 形态，仅供本地自检）
 npm run typecheck       # TypeScript 类型检查，提交前必须通过
 npm test                # 回归测试（tests/，1000+ 用例），提交前必须通过
 npm run smoke           # 本地冒烟：起 wrangler dev 逐路由断言，改 SQL 拼接/渲染后必跑
 ```
 
-> 自托管形态的本地直跑（不装 wrangler，直接 Node 起）见 [docker-poc/README.md](docker-poc/README.md)。
+> `dev` / `smoke` 跑的是**冻结的 Worker 形态**（`src/worker.ts` 那层适配），只为在没有服务器的机器上快速自检。
+> 想按**生产形态**（Node 进程 + SQLite 文件 + 本地磁盘）本地直跑：`npm run dev:node`（即 `docker-poc/` 的 `build && start`，需先在该目录 `npm install`），细节见 [docker-poc/README.md](docker-poc/README.md)。
 
 ## 📦 目录结构
 

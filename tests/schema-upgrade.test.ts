@@ -132,3 +132,42 @@ test('P1-1：现代库（已含全部列）重放幂等，不误触发补列路'
   const row = db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='index' AND name='idx_posts_feed'").get() as { n: number }
   assert.equal(row.n, 1)
 })
+
+/* 页脚文案去 Cloudflare 化（2026-12-14）：DEFAULT_SETTINGS 改的是**默认值**，对已装好的站
+ * 无效——settings 里存着旧那句「住在 Cloudflare 上」。ensureSchema 的 footerTextMoved 块负责
+ * 一次性替换，本用例钉住三条边界：旧出厂值换掉 / 自定义值一个字不碰 / 记过账不再重跑。 */
+test('页脚文案迁移：只换旧出厂值，自定义文案不碰，记账后不重跑', async () => {
+  const { ensureSchema } = await import('../src/db')
+  const LEGACY = '由 博客号 驱动 · 住在 Cloudflare 上'
+  const NEW = '由 博客号 驱动 · 住在自己的服务器上'
+
+  // ① 旧出厂文案 → 换新，并记账
+  {
+    const db = new DatabaseSync(':memory:')
+    db.exec(SCHEMA_SQL)
+    db.prepare("INSERT INTO settings (key, value) VALUES ('footerText', ?)").run(LEGACY)
+    await ensureSchema(d1FromSqlite(db))
+    const v = db.prepare("SELECT value FROM settings WHERE key = 'footerText'").get() as { value: string }
+    assert.equal(v.value, NEW)
+    const flag = db.prepare("SELECT value FROM settings WHERE key = 'footerTextMoved'").get() as { value: string }
+    assert.equal(flag.value, '1', '迁移记账位写入')
+
+    // ② 记过账后，站长又把文案改回旧值也不覆盖（迁移只做一次，之后归站长）
+    db.prepare("UPDATE settings SET value = ? WHERE key = 'footerText'").run(LEGACY)
+    await ensureSchema(d1FromSqlite(db))
+    const again = db.prepare("SELECT value FROM settings WHERE key = 'footerText'").get() as { value: string }
+    assert.equal(again.value, LEGACY)
+  }
+
+  // ③ 站长自定义的页脚一个字不动
+  {
+    const db = new DatabaseSync(':memory:')
+    db.exec(SCHEMA_SQL)
+    db.prepare("INSERT INTO settings (key, value) VALUES ('footerText', ?)").run('我自己写的页脚 · 别动')
+    await ensureSchema(d1FromSqlite(db))
+    const v = db.prepare("SELECT value FROM settings WHERE key = 'footerText'").get() as { value: string }
+    assert.equal(v.value, '我自己写的页脚 · 别动')
+    const flag = db.prepare("SELECT value FROM settings WHERE key = 'footerTextMoved'").get() as { value: string }
+    assert.equal(flag.value, '1', '自定义站同样记账，避免每天重扫')
+  }
+})

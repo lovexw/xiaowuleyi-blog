@@ -1,7 +1,82 @@
+/* ---------------- 运行时契约（自有词汇，不绑定任何厂商 SDK） ----------------
+ * 本站本体是「Node 进程 + SQLite 文件 + 对象存储」。Env 里只出现这两个最小接口，
+ * 由谁实现都行：
+ *   - 生产（唯一形态）：docker-poc/shims 用 node:sqlite 与本地磁盘实现
+ *   - 冻结的 Worker 形态：平台的 D1 / R2 恰好满足同一份结构（字段是超集即成立）
+ * 之前这里写 D1Database / R2Bucket，等于把「跑在哪」钉进了业务代码的类型身份——
+ * 换运行时就得改全部 90 多处签名。改名的意义只在这一点，不是纯美观。
+ * 只声明业务代码实际用到的成员，宁缺勿全：多一个成员，适配层就多一份要实现的东西。
+ */
+
+/** 一条已绑定参数的 SQL 语句（D1 / node:sqlite 同形） */
+export interface SqlStatement {
+  bind(...values: unknown[]): SqlStatement
+  first<T = Record<string, unknown>>(): Promise<T | null>
+  all<T = Record<string, unknown>>(): Promise<SqlRows<T>>
+  run(): Promise<SqlResult<never>>
+  raw<T = unknown[]>(options?: { columnNames?: boolean }): Promise<T[]>
+}
+
+/** 写语句结果：meta 必有（changes / last_row_id 是调用方的判定依据），results 恒空 */
+export interface SqlResult<T = Record<string, unknown>> {
+  results?: T[]
+  success?: boolean
+  meta: {
+    changes?: number
+    last_row_id?: number
+    duration?: number
+    [key: string]: unknown
+  }
+}
+
+/** 读语句结果：results 必有（空结果集就是空数组，调用方不必再判 undefined） */
+export interface SqlRows<T = Record<string, unknown>> {
+  results: T[]
+  success?: boolean
+  meta?: Record<string, unknown>
+}
+
+/** SQL 库：prepare / batch / exec 三件套（业务代码未用 dump / withSession 等平台扩展） */
+export interface SqlDb {
+  prepare(sql: string): SqlStatement
+  batch<T = Record<string, unknown>>(statements: SqlStatement[]): Promise<SqlResult<T>[]>
+  exec(sql: string): Promise<unknown>
+}
+
+/** 对象存储里的一个对象：正文可按流/字节/文本读，元数据供 304 协商与 Content-Type 回填 */
+export interface BlobObject {
+  body: ReadableStream
+  size: number
+  uploaded?: Date
+  httpEtag: string
+  httpMetadata?: { contentType?: string; cacheControl?: string; contentDisposition?: string }
+  arrayBuffer(): Promise<ArrayBuffer>
+  text(): Promise<string>
+  json<T = unknown>(): Promise<T>
+  writeHttpMetadata(headers: Headers): void
+}
+
+/** 对象存储：图床与整站包都用它（键内容寻址，同键永不覆盖） */
+export interface BlobStore {
+  put(
+    key: string,
+    value: unknown,
+    options?: { httpMetadata?: { contentType?: string; cacheControl?: string }; customMetadata?: Record<string, string> }
+  ): Promise<{ size?: number; uploaded?: Date } | null>
+  /** range 是整站包导入用的（zip 中央目录在文件末尾，只读尾部即可） */
+  get(key: string, options?: { range?: { offset?: number; length?: number; suffix?: number } }): Promise<BlobObject | null>
+  head(key: string): Promise<Omit<BlobObject, 'body' | 'arrayBuffer' | 'text' | 'json'> | null>
+  delete(keys: string | string[]): Promise<void>
+  list(options?: { prefix?: string; limit?: number; cursor?: string }): Promise<{
+    objects: { key: string; size: number; uploaded?: Date }[]
+    truncated: boolean
+    cursor?: string
+  }>
+}
+
 export interface Env {
-  DB: D1Database
-  IMAGES: R2Bucket
-  ASSETS: Fetcher
+  DB: SqlDb
+  IMAGES: BlobStore
 }
 
 export interface SessionUser {

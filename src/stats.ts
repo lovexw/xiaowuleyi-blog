@@ -6,6 +6,7 @@
  * 不存 IP、不存原始 UA；日志保留 180 天，由每晚备份 cron 顺带清理（purgeVisits）。
  * 文章页「阅读量」仍是 posts.views（pages.ts SSR 自增），与本表互不相干。
  */
+import type { SqlDb } from './types'
 import { fmtDate } from './utils'
 
 /** 访客日志保留天数 */
@@ -71,7 +72,7 @@ export function cleanTitle(raw: unknown): string {
 
 /** 写入一条访客日志（day 按北京时间落好，聚合不再算时区） */
 export async function recordVisit(
-  db: D1Database,
+  db: SqlDb,
   input: { vid: string; path: string; title: string; ref: string; dev: string; br: string; country: string }
 ): Promise<void> {
   const ts = Date.now()
@@ -84,7 +85,7 @@ export async function recordVisit(
 }
 
 /** 清理过期访客日志（每晚备份 cron 调用） */
-export async function purgeVisits(db: D1Database, keepDays = VISIT_KEEP_DAYS): Promise<void> {
+export async function purgeVisits(db: SqlDb, keepDays = VISIT_KEEP_DAYS): Promise<void> {
   const cutoff = Date.now() - keepDays * 86_400_000
   await db.prepare('DELETE FROM visit_log WHERE ts < ?').bind(cutoff).run()
 }
@@ -109,7 +110,7 @@ export interface VisitStats {
  *  visit_log 是量最大的日志表，站长每刷一次统计页 = 窗口行数 × 8 次行读。改为按 ≤7 天分片取回
  *  （响应体与内存有界，总行读 = 窗口行数 × 1）、一次遍历聚合全部分组维度；分组计数流过即弃，
  *  内存只随分组数与 vid 集合增长。 */
-export async function getVisitStats(db: D1Database, days: number, now = Date.now()): Promise<VisitStats> {
+export async function getVisitStats(db: SqlDb, days: number, now = Date.now()): Promise<VisitStats> {
   // now 可注入（2026-11 审计 P3-1）：统计窗口/北京日聚合依赖当前时刻，测试用固定时钟钉住，
   // 不再在北京时间 00:00-01:00（「今天」翻页窗口）出现真钟 flake
   const today = fmtDate(now)

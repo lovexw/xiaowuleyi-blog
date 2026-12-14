@@ -1,6 +1,6 @@
 import { sha256Hex } from './utils'
 import { mediaDeleteKeys, variantBaseKey } from './store'
-import type { Env } from './types'
+import type { Env, SqlDb, SqlStatement } from './types'
 
 /* ---------------- 媒体体检（后台「媒体 → 体检」的服务端逻辑） ----------------
  * 独立成模块是为了 Node 测试能直接导入（与 closed.ts / hooks.ts 同理）。三个能力：
@@ -137,7 +137,7 @@ const BATCH_CHUNK = 25
 
 /** table/column 只来自本文件字面量，无注入面 */
 async function bucketedColumnScan(
-  db: D1Database,
+  db: SqlDb,
   table: string,
   column: string
 ): Promise<{ texts: string[]; probed: number }> {
@@ -173,7 +173,7 @@ async function bucketedColumnScan(
 }
 
 /** 小字段一次批查拿全：行数与单值体积都被产品设计封顶（用户表个位数、友链 ≤500、设置 ≤50 条） */
-async function pullReferenceTexts(db: D1Database): Promise<string[]> {
+async function pullReferenceTexts(db: SqlDb): Promise<string[]> {
   const texts: string[] = []
   let probed = 0
   for (const { table, col, mode } of MEDIA_REF_COLUMNS) {
@@ -341,7 +341,7 @@ export async function backfillHashes(env: Env, limit = 25): Promise<BackfillResu
   const rows = results ?? []
   if (!rows.length) return { processed: 0, missing: 0, remaining: 0 }
 
-  const stmts: D1PreparedStatement[] = []
+  const stmts: SqlStatement[] = []
   let missing = 0
   for (const r of rows) {
     const obj = await env.IMAGES.get(r.key)
@@ -394,7 +394,7 @@ export async function mergeDuplicate(env: Env, keep: string, remove: string[]): 
 
   // 引用改写：/images/<rm> → /images/<keep>。needle 是完整 key（时间戳+随机串），
   // 不存在互为前缀的 key，REPLACE 字面替换不会误伤；绝对 URL 同样命中这一子串
-  const stmts: D1PreparedStatement[] = []
+  const stmts: SqlStatement[] = []
   for (const k of rm) {
     const from = `/images/${k}`
     const to = `/images/${keep}`

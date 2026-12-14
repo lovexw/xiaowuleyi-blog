@@ -30,7 +30,7 @@ import { collectImageKeysFromHtml, keyOf } from './export'
 import { purgePageCache } from './pagecache'
 import { sanitizeHtml } from './sanitize'
 import { mediaDeleteKeys, variantBaseKey } from './store'
-import type { Env } from './types'
+import type { BlobStore, Env, SqlDb, SqlStatement } from './types'
 import { fmtDate } from './utils'
 import { APP_VERSION } from './version'
 import {
@@ -217,7 +217,7 @@ export function rowsPerStatement(colCount: number): number {
 /* ---------------- R2 数据源 ---------------- */
 
 /** R2 上的整站包 → ZipSource（range get；Docker 形态由 r2disk shim 提供同语义） */
-export function r2ZipSource(bucket: R2Bucket, key: string, size: number): ZipSource {
+export function r2ZipSource(bucket: BlobStore, key: string, size: number): ZipSource {
   return {
     size,
     async read(start: number, end: number): Promise<Uint8Array> {
@@ -232,7 +232,7 @@ export function r2ZipSource(bucket: R2Bucket, key: string, size: number): ZipSou
 
 /* ---------------- 导入状态记账位 ---------------- */
 
-export async function getBundleImportState(db: D1Database): Promise<BundleImportState> {
+export async function getBundleImportState(db: SqlDb): Promise<BundleImportState> {
   const row = await db.prepare(`SELECT value FROM settings WHERE key = ?`).bind(BUNDLE_STATE_KEY).first<{ value: string }>()
   const idle: BundleImportState = { state: 'idle', key: '', at: 0 }
   if (!row?.value) return idle
@@ -246,7 +246,7 @@ export async function getBundleImportState(db: D1Database): Promise<BundleImport
   }
 }
 
-export async function setBundleImportState(db: D1Database, s: BundleImportState): Promise<void> {
+export async function setBundleImportState(db: SqlDb, s: BundleImportState): Promise<void> {
   await saveSettings(db, { [BUNDLE_STATE_KEY]: JSON.stringify(s) })
 }
 
@@ -277,7 +277,7 @@ export interface ResetResult {
  *  自定义 CSS 的 `url()` 等）都随「保留身份与配置」活着，删了就是一片破图。
  *  引用识别复用媒体体检的 `audit.ts collectReferencedKeys`（同一份正则口径，纯函数），
  *  候选集只给要删的 key，命中即排除——不做子串包含判断，天然规避 key 互为前缀的误判。 */
-async function preservedImageKeys(db: D1Database, candidates: string[]): Promise<Set<string>> {
+async function preservedImageKeys(db: SqlDb, candidates: string[]): Promise<Set<string>> {
   if (!candidates.length) return new Set()
   const texts: string[] = []
   const users = await db.prepare("SELECT avatar AS v FROM users WHERE avatar LIKE '%/images/%'").all<{ v: string }>()
@@ -356,7 +356,7 @@ export async function resetSiteContent(env: Env): Promise<ResetResult> {
 /* ---------------- 导出（A 档） ---------------- */
 
 /** 表列清单（PRAGMA；查不到返回 null，调用方跳过比对） */
-async function bundleTableColumns(db: D1Database, table: string): Promise<string[] | null> {
+async function bundleTableColumns(db: SqlDb, table: string): Promise<string[] | null> {
   try {
     const cols = await tableColumns(db, table)
     return cols.size ? [...cols] : null
@@ -368,7 +368,7 @@ async function bundleTableColumns(db: D1Database, table: string): Promise<string
 /** 按 rowid 分页扫一张表（keyset，rowid > last）：避免把整表（含正文）一次性读进内存。
  *  行数上限由调用方自己数（导出走 TABLE_ROW_LIMIT，图片收集不设上限）。 */
 async function scanRows<T extends Record<string, unknown>>(
-  db: D1Database,
+  db: SqlDb,
   table: string,
   cols: string,
   cb: (row: T) => void | Promise<void>
@@ -391,7 +391,7 @@ async function scanRows<T extends Record<string, unknown>>(
 
 /** 要打进包的图片 key：媒体库（uploads 全量）∪ 正文/封面/微博引用（防 uploads 行缺失漏图）。
  *  逐页扫（正文可能很大），只留 key 集合——集合大小受图片总数约束，与正文体量无关。 */
-export async function collectBundleImageKeys(db: D1Database): Promise<string[]> {
+export async function collectBundleImageKeys(db: SqlDb): Promise<string[]> {
   const keys = new Set<string>()
   await scanRows<{ key: string }>(db, 'uploads', 'key', (r) => {
     if (isBundleImageKey(r.key)) keys.add(r.key)
@@ -575,7 +575,7 @@ async function openBundle(env: Env, key: string): Promise<BundleResult<BundleArc
  *  为什么 failed 残留不会变成「覆盖有内容站点」的口子：failed 只能由 markBundleImportFailed 写入，
  *  而它只把 state==='running' 的会话标失败；running 只能由 startBundleImport 写入，而 start 要求空站。
  *  也就是说 —— 存在 failed 残留时，站里那些行**全部是上次自己灌了一半的**，清掉重来正是用户要的。 */
-async function importBlocker(db: D1Database): Promise<string> {
+async function importBlocker(db: SqlDb): Promise<string> {
   // 上次导入失败留下的残留放行（重试 = 重来），理由见 markBundleImportFailed
   const st = await getBundleImportState(db)
   if (st.state === 'failed') return ''
@@ -665,7 +665,7 @@ export async function startBundleImport(env: Env, key: string): Promise<BundleRe
  *  `settings` 是唯一**不清空**的表（密钥 / 实例态键必须留住），所以它必须走 **upsert**——
  *  目标站自己已有的同名键（siteName / onboarding / pagesSeeded…）会与包里的键撞 UNIQUE(key)，
  *  裸 INSERT 直接 500（2026-10-16 端到端实测踩到）。其余表在 start 时已清空，裸 INSERT 即可。 */
-async function insertRows(db: D1Database, table: string, rows: Record<string, unknown>[]): Promise<number> {
+async function insertRows(db: SqlDb, table: string, rows: Record<string, unknown>[]): Promise<number> {
   if (!rows.length) return 0
   const cols = Object.keys(rows[0])
   if (!cols.length) return 0
@@ -675,7 +675,7 @@ async function insertRows(db: D1Database, table: string, rows: Record<string, un
     table === 'settings' && cols.includes('key') && cols.includes('value')
       ? ' ON CONFLICT(key) DO UPDATE SET value = excluded.value'
       : ''
-  const stmts: D1PreparedStatement[] = []
+  const stmts: SqlStatement[] = []
   for (let i = 0; i < rows.length; i += per) {
     const chunk = rows.slice(i, i + per)
     const binds: (string | number | null)[] = []

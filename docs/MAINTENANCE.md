@@ -33,7 +33,8 @@
 
 | 形态 | 位置 | 状态 | 说明 |
 | --- | --- | --- | --- |
-| Cloudflare Workers / D1 / R2 部署 | `wrangler.jsonc`、`src/` 内的兼容分支 | 冻结（仅作本地 dev/smoke 工具） | 不再部署、不跟进 CF 平台的 API 变化；`npm run dev` / `npm run smoke` 仍靠 wrangler dev 本地跑 |
+| Cloudflare Workers / D1 / R2 部署 | `wrangler.jsonc`、`src/worker.ts`（形状适配）、`src/` 内的边缘缓存分支 | 冻结（仅作本地 dev/smoke 工具） | 不再部署、不跟进 CF 平台的 API 变化；`npm run dev` / `npm run smoke` 仍靠 wrangler dev 本地跑。**2026-12-14 起代码层已去名**：`Env` 改用自有 `SqlDb` / `BlobStore`，`src/index.ts` 只导出 `app` 与 `handleScheduled`，Workers 的 `{ fetch, scheduled }` 收进 `src/worker.ts` |
+| Cloudflare 作为 **DNS + CDN** | 域名解析、橙云反代（Flexible SSL，回源源站 80） | **在用（不是冻结项）** | `request.cf` / `CF-IPCountry`（评论属地）、`CF-Connecting-IP`（访客 IP 信任档）、`CF-Visitor`（https 判定）、CSP 放行 `cloudflareinsights.com` 全部依赖它，**不要当死代码删** |
 | Docker **多租户托管**（给他人开站） | `docker-poc/tenants.json`、`add-tenant.sh`、`control.ts` | 冻结 | **机制保留可用**（现在两个站就跑在它上面），但不再优化「一键给别人开站」的体验、不写托管服务文档 |
 | 演示站 | 已于 2026-11-11 **删除** | — | 源码 / 配置 / 门控 / 多租户 `--demo` 全部移除，线上 demo 站不再跟随本仓库 |
 | 官网 | `website/` | 冻结 | 源码留档（线上仍由服务器目录直出，**删目录前先停 openresty 站点**），不再更新内容与构建脚本 |
