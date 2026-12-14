@@ -117,7 +117,7 @@ database_id = &quot;xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx&quot;</code></pre></div
 不需要给桶开公开访问——图片统一通过你的 Worker 的 <code>/images/xxx</code> 路径带缓存头输出，桶保持私有更安全。</p>
 </blockquote>
 <p><code>wrangler.jsonc</code> 里的 <code>&quot;bucket_name&quot;: &quot;xwblog-images&quot;</code> 若改名请同步修改。</p>
-<h2 id="3-首次部署">3. 首次部署</h2><div class="codeblock" data-lang="bash"><pre><code>npm run deploy</code></pre></div><p>成功后 wrangler 会输出你的访问地址，例如：</p>
+<h2 id="3-首次部署">3. 首次部署</h2><div class="codeblock" data-lang="bash"><pre><code>npx wrangler deploy</code></pre></div><p>成功后 wrangler 会输出你的访问地址，例如：</p>
 <div class="codeblock"><pre><code>Published xwblog v2.6.0
 https://xwblog.&lt;你的子域&gt;.workers.dev</code></pre></div><blockquote>
 <p>若你的 <code>wrangler.jsonc</code> 里设了 <code>&quot;workers_dev&quot;: false</code>（关闭 workers.dev 平行入口），部署后不会生成 workers.dev 地址——删除该行重新部署，或直接按第 6 节绑自定义域。</p>
@@ -142,7 +142,7 @@ https://xwblog.&lt;你的子域&gt;.workers.dev</code></pre></div><blockquote>
 </ul>
 <h2 id="6-绑定自定义域名">6. 绑定自定义域名</h2><p>workers.dev 域名在国内部分地区不稳定，正式使用建议绑一个自己的域名（本站绑的就是 <code>blog.xiaowuleyi.com</code>）。<strong>前提</strong>：这个域名已托管在同一个 Cloudflare 账号下（即域名的 DNS 由 Cloudflare 管理）。</p>
 <p>方法一（面板操作，推荐）：Cloudflare Dashboard → Workers &amp; Pages → <code>xwblog</code> → Settings → Domains &amp; Routes → <strong>Add → Custom domain</strong>，填入 <code>blog.你的域名.com</code>，证书自动签发，几分钟内生效。</p>
-<p>方法二（命令行）：在 <code>wrangler.jsonc</code> 增加后重新 <code>npm run deploy</code>：</p>
+<p>方法二（命令行）：在 <code>wrangler.jsonc</code> 增加后重新 <code>npx wrangler deploy</code>：</p>
 <div class="codeblock" data-lang="jsonc"><pre><code>&quot;routes&quot;: [{ &quot;pattern&quot;: &quot;blog.xiaowuleyi.com&quot;, &quot;custom_domain&quot;: true }]</code></pre></div><p>绑定完成后还有一步别漏：后台「设置 → 站点链接」改成新域名（如 <code>https://blog.xiaowuleyi.com</code>）——RSS、sitemap、OG 分享卡里的绝对链接都取这个值。</p>
 <h2 id="7-推上-github-push-自动部署命令行部署适用">7. 推上 GitHub + push 自动部署（命令行部署适用）</h2><blockquote>
 <p>一键部署的副本<strong>已经</strong>由 Cloudflare Workers Builds 接管 push 自动部署，这节可以跳过。</p>

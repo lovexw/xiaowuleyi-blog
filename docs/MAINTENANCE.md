@@ -55,7 +55,7 @@
    pull 之后目录就真的消失了。官网目前仍在线（2026-11-13 实测 200），删源码等于
    给线上留一颗定时炸弹——**先在服务器上停掉 openresty 的官网站点，再删目录**。
 2. **引用面太广**。`docs/GUIDE.md`、`docs/CLOUDFLARE-BASICS.md` 里有多处
-   相对链接指向 `docs/DEPLOY.md`，`package.json` 里有 `deploy:site` / `build:docs` 指向 `website/`。
+   相对链接指向 `docs/DEPLOY.md`，`package.json` 里有 `build:docs` 指向 `website/`（`deploy:site` 已随部署路径清理删除）。
    删文件要连带改一圈，收益只有几 MB 仓库体积——不划算。
 
 ---

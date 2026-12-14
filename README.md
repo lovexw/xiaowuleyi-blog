@@ -137,8 +137,8 @@ npx wrangler r2 bucket create xwblog-images
 # 3. 初始化数据库（幂等，可重复执行）
 npx wrangler d1 execute DB --remote --file schema.sql
 
-# 4. 部署
-npm run deploy
+# 4. 部署（package.json 里的 deploy 脚本已删——生产不跑 Workers，这里是冻结形态的手动命令）
+npx wrangler deploy
 ```
 
 打开 `https://<worker名>.<你的子域>.workers.dev/admin/`，**首次进入即创建管理员**，欢迎文章已就位。
@@ -266,7 +266,7 @@ ssh <你的服务器> 'sudo systemctl start xwblog-deploy.service'
 
 细节（含回滚、暂停自动部署）见 [docs/DEPLOY-ORACLE.md](docs/DEPLOY-ORACLE.md)。
 
-Cloudflare 形态原步骤是 `git pull` → `npm install` → `npm run deploy`（已冻结）。
+Cloudflare 形态原步骤是 `git pull` → `npm install` → `npx wrangler deploy`（已冻结）。
 </details>
 
 ## 🛣 路线图

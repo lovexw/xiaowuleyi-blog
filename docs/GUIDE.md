@@ -475,7 +475,7 @@ npm run videos:fix-hevc -- --site https://blog.xiaowuleyi.com --user 管理员 -
 
 **升级（这条线是自动的）**：本仓库 push 到 `main` 后，服务器上的 systemd 定时器会在 **2 分钟内** `git fetch` + `git reset --hard` 并重建容器，数据在卷里不受影响——所以「上线」就等于把代码推上去，不需要在服务器上手动操作。首次安装、手动接管、回滚与排障见 [DEPLOY-ORACLE.md](DEPLOY-ORACLE.md)。
 
-> 更新中心（后台「检查更新」）已随 2026-11-13 精简删除：自动部署形态下它只会告诉你「有新版」而升级本来就自动发生，属于死重。Cloudflare Workers 形态已冻结，`npm run deploy` / `npx wrangler d1 execute` 只作本地 `dev` 与 `smoke` 工具，不再是对生产环境的部署路径。
+> 更新中心（后台「检查更新」）已随 2026-11-13 精简删除：自动部署形态下它只会告诉你「有新版」而升级本来就自动发生，属于死重。Cloudflare Workers 形态已冻结，`npx wrangler deploy` / `npx wrangler d1 execute` 只作本地 `dev` 与 `smoke` 工具，不再是对生产环境的部署路径（`npm run deploy` 脚本已删）。
 
 **自动备份（已内置，无需配置）**：内核自带定时任务——每分钟扫一次「定时发布」（见 [第 4 节](#4-写一篇文章完整流程)），每天**北京时间 00:30** 把数据库（文章 / 微博 / 评论 / 友链 / 设置等全部业务表）导成 JSON 存进图床的 `backups/` 目录，按日期命名（`xwblog-YYYY-MM-DD.json`），滚动保留最近 30 份。后台「设置 → 订阅与备份」可以关掉它、查看上次备份时间与体积、或点「立即备份」马上来一份；备份失败时若配了 Telegram 机器人会收到提醒。
 

@@ -191,7 +191,7 @@ npx wrangler whoami   # 确认登录成功，显示账号名</code></pre></div><
 </tr>
 <tr>
 <td>本地手动部署</td>
-<td><code>npm run deploy</code>（即 <code>wrangler deploy</code>）</td>
+<td><code>npx wrangler deploy</code>（<code>npm run deploy</code> 脚本已删，生产不再跑 Workers）</td>
 <td>想立刻把本地某个状态发上线时用</td>
 </tr>
 <tr>
@@ -218,7 +218,7 @@ npx wrangler d1 execute DB --local  --command &quot;SELECT …&quot;   # 操作�
 <h3 id="43-日常操作">4.3 日常操作</h3><div class="codeblock" data-lang="bash"><pre><code># 查询（线上）：比如看有多少篇已发布文章
 npx wrangler d1 execute xwblog-db --remote --command &quot;SELECT count(*) FROM posts WHERE deleted_at IS NULL AND status='published'&quot;
 
-# 初始化/更新表结构（幂等，可重复执行；就是 package.json 里的 db:init:remote）
+# 初始化/更新表结构（幂等，可重复执行；原 package.json 的 db:init:remote 已随部署路径一起删）
 npx wrangler d1 execute DB --remote --file schema.sql
 
 # 全库导出成 SQL 文件（手动备份的一种）
@@ -324,7 +324,7 @@ npm run dev                        # 本地起服务（wrangler dev），D1/R2 �
 npm run dev:demo                   # 演示站本地预览（自动建表+播种）
 
 # —— 部署与回滚 ——
-npm run deploy                     # 部署生产 Worker（wrangler deploy）
+npx wrangler deploy                # 部署生产 Worker（原 npm run deploy 已删）
 npm run deploy:demo                # 部署演示站配置
 # 回滚走控制台 Deployments → Rollback，或 npx wrangler rollback
 
@@ -389,7 +389,7 @@ curl &quot;http://localhost:8787/__scheduled?cron=30+16+*+*+*&quot;</code></pre>
 <h2 id="12-常见运维场景手册">12. 常见运维场景手册</h2><p><strong>Q：网站打不开/报错 500，先看什么？</strong>
 控制台 → Worker → Metrics 看错误率是否飙高 → <code>npx wrangler tail</code> 盯实时日志复现一次 → 多半是 1101（代码异常），按堆栈定位。若刚部署过新版本，Deployments → Rollback 回上一版，先恢复服务再慢慢查。</p>
 <p><strong>Q：改了代码怎么上线？</strong>
-向已接入 Workers Builds 的仓库 push 即自动部署（几分钟内生效）；急修也可以本地 <code>npm run deploy</code> 直发。</p>
+向已接入 Workers Builds 的仓库 push 即自动部署（几分钟内生效）；急修也可以本地 <code>npx wrangler deploy</code> 直发。</p>
 <p><strong>Q：想手动查一条数据 / 改一条数据？</strong>
 <code>wrangler d1 execute xwblog-db --remote --command &quot;…&quot;</code>。改数据前先导出备份，UPDATE/DELETE 一定带 WHERE。</p>
 <p><strong>Q：想下载一份昨天的备份？</strong>

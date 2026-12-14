@@ -91,7 +91,7 @@ npx wrangler r2 bucket create xwblog-images
 ## 3. 首次部署
 
 ```bash
-npm run deploy
+npx wrangler deploy
 ```
 
 成功后 wrangler 会输出你的访问地址，例如：
@@ -135,7 +135,7 @@ workers.dev 域名在国内部分地区不稳定，正式使用建议绑一个�
 
 方法一（面板操作，推荐）：Cloudflare Dashboard → Workers & Pages → `xwblog` → Settings → Domains & Routes → **Add → Custom domain**，填入 `blog.你的域名.com`，证书自动签发，几分钟内生效。
 
-方法二（命令行）：在 `wrangler.jsonc` 增加后重新 `npm run deploy`：
+方法二（命令行）：在 `wrangler.jsonc` 增加后重新 `npx wrangler deploy`：
 
 ```jsonc
 "routes": [{ "pattern": "blog.xiaowuleyi.com", "custom_domain": true }]

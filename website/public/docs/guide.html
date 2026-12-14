@@ -794,7 +794,7 @@ curl -X POST https://blog.xiaowuleyi.com/api/external/weibo \
 </ul>
 <p>博客号<strong>不做自动更新</strong>：更新中心只做「告知 + 记录选择」，升级动作永远由你发起。检查只单向拉取官网公开清单，<strong>不上报任何本站信息</strong>。完整说明见 <a href="updating.html">UPDATING.md</a>。</p>
 <p><strong>升级</strong>（本仓库 push 到 <code>main</code> 会经 GitHub Actions 自动部署，无需手动操作；手动部署则）：</p>
-<div class="codeblock" data-lang="bash"><pre><code>git pull &amp;&amp; npm install &amp;&amp; npm run deploy
+<div class="codeblock" data-lang="bash"><pre><code>git pull &amp;&amp; npm install &amp;&amp; npx wrangler deploy
 # 如果 schema.sql 有更新，补一句：
 npx wrangler d1 execute DB --remote --file schema.sql   # 幂等，安全</code></pre></div><blockquote>
 <p>用 Cloudflare 一键部署出来的站点，你的仓库是部署时创建的副本——把官方仓库最新代码同步进副本（GitHub 上 Sync fork，或 <code>git pull</code> 官方仓库后推副本），Cloudflare 会自动重新部署。Docker 自托管则是 <code>git pull &amp;&amp; docker compose up --build -d</code>（数据在卷里不受影响）。升级前建议先备份（下方「立即备份」或 SQL 导出）。</p>

@@ -115,7 +115,7 @@ Workers 是 Cloudflare 的**边缘计算运行时**：你把一段 TS/JS 代码�
 | 路径 | 命令/触发 | 用途 |
 |---|---|---|
 | GitHub 自动部署 | 向已接入 **Workers Builds** 的仓库 push → Cloudflare 自动拉取、构建、部署 | 日常发布主路：一键部署的副本仓库默认就是这条 |
-| 本地手动部署 | `npm run deploy`（即 `wrangler deploy`） | 想立刻把本地某个状态发上线时用 |
+| 本地手动部署 | `npx wrangler deploy`（`npm run deploy` 脚本已删，生产不再跑 Workers） | 想立刻把本地某个状态发上线时用 |
 
 仓库自带的 GitHub Actions 部署工作流在**没有配置部署密钥**时，push 只会跑测试并跳过部署——黄字警告属正常现象，部署已由 Cloudflare 侧接管；想改用 Actions 部署见 [部署教程](DEPLOY.md) 第 7 节。
 
@@ -156,7 +156,7 @@ npx wrangler d1 execute DB --local  --command "SELECT …"   # 操作【本地�
 # 查询（线上）：比如看有多少篇已发布文章
 npx wrangler d1 execute xwblog-db --remote --command "SELECT count(*) FROM posts WHERE deleted_at IS NULL AND status='published'"
 
-# 初始化/更新表结构（幂等，可重复执行；就是 package.json 里的 db:init:remote）
+# 初始化/更新表结构（幂等，可重复执行；原 package.json 的 db:init:remote 已随部署路径一起删）
 npx wrangler d1 execute DB --remote --file schema.sql
 
 # 全库导出成 SQL 文件（手动备份的一种）
@@ -303,7 +303,7 @@ npx wrangler whoami                # 确认当前账号
 npm run dev                        # 本地起服务（wrangler dev），D1/R2 走本地模拟库，改代码即生效
 
 # —— 部署与回滚 ——
-npm run deploy                     # 部署生产 Worker（wrangler deploy）
+npx wrangler deploy                # 部署生产 Worker（原 npm run deploy 已删）
 # 回滚走控制台 Deployments → Rollback，或 npx wrangler rollback
 
 # —— 日志 ——
@@ -351,7 +351,7 @@ curl "http://localhost:8787/__scheduled?cron=30+16+*+*+*"
 控制台 → Worker → Metrics 看错误率是否飙高 → `npx wrangler tail` 盯实时日志复现一次 → 多半是 1101（代码异常），按堆栈定位。若刚部署过新版本，Deployments → Rollback 回上一版，先恢复服务再慢慢查。
 
 **Q：改了代码怎么上线？**
-向已接入 Workers Builds 的仓库 push 即自动部署（几分钟内生效）；急修也可以本地 `npm run deploy` 直发。
+向已接入 Workers Builds 的仓库 push 即自动部署（几分钟内生效）；急修也可以本地 `npx wrangler deploy` 直发。
 
 **Q：想手动查一条数据 / 改一条数据？**
 `wrangler d1 execute xwblog-db --remote --command "…"`。改数据前先导出备份，UPDATE/DELETE 一定带 WHERE。
