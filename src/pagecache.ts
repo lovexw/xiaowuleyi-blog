@@ -52,7 +52,7 @@ export const PAGE_CACHE_TTL_S = 1800
 
 /** 可缓存的公开页面路由白名单：新增公开页要过一遍「这个页对匿名访客是否千人一面」 */
 const CACHEABLE_PAGE_RE =
-  /^(\/|\/tag\/[^/]+|\/category\/[^/]+|\/post\/[^/]+|\/page\/[^/]+|\/about|\/archives|\/guestbook|\/weibo|\/links|\/search|\/podcast)$/
+  /^(\/|\/tag\/[^/]+|\/category\/[^/]+|\/post\/[^/]+|\/page\/[^/]+|\/about|\/archives|\/guestbook|\/weibo|\/links|\/search|\/podcast|\/podcast\/[^/]+)$/
 
 /**
  * 可缓存的订阅源与公开只读 API（P0-2 扩面）：URL 规整、匿名千人一面。

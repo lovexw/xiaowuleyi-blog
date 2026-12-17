@@ -216,13 +216,19 @@ export interface GuestbookData {
   count: number
 }
 
-/** 播客页（/podcast）：episodes 为已发布单集（新→旧），页面主体由 podcast.ts podcastContentHtml 渲染 */
+/** 播客页（/podcast）：episodes 为已发布单集（新→旧），页面主体由 podcast.ts podcastContentHtml 渲染；
+ *  single 非空 = 单集独立页（/podcast/:id）：主题改渲染 podcastEpisodeContentHtml + 评论区（episodes 忽略） */
 export interface PodcastData {
   settings: SettingsMap
   categories: CategoryLink[]
   pages?: NavPage[]
   tags?: TagCount[]
   episodes: PodcastEpisodeView[]
+  single?: {
+    episode: PodcastEpisodeView
+    commentsHtml: string
+    commentCount: number
+  }
 }
 
 /** 会员中心页（/member）：member 为 null 渲染登录/注册双表单（memberAuthHtml），否则渲染会员卡（memberCardHtml） */

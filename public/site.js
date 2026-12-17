@@ -607,14 +607,17 @@
       var label = btn.textContent
       btn.textContent = '发送中…'
       btn.disabled = true
-      postJSON('/api/public/comments', {
-        slug: form.getAttribute('data-slug'),
+      // 播客单集评论（/podcast/:id）：表单带 data-podcast-id，提交到单集评论端点；文章表单仍带 data-slug
+      var pdId = form.getAttribute('data-podcast-id')
+      var cmtBody = {
         nickname: nicknameInput ? nicknameInput.value.trim() : '',
         content: content.value.trim(),
         link: link ? link.value : '',
         qq: qq || undefined,
         parentId: replyId || undefined,
-      })
+      }
+      if (!pdId) cmtBody.slug = form.getAttribute('data-slug')
+      postJSON(pdId ? '/api/public/podcast/' + encodeURIComponent(pdId) + '/comments' : '/api/public/comments', cmtBody)
         .then(function (d) {
           if (qq) storeSet('cmt-qq', qq)
           if (d && d.pending) {

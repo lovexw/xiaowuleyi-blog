@@ -353,6 +353,61 @@ export async function listPosts(db: SqlDb, opts: ListPostsOptions = {}): Promise
   return { items: itemsRes.results ?? [], total, page, totalPages: Math.max(1, Math.ceil(total / limit)) }
 }
 
+/**
+ * 首页文章列表混排（播客曝光，2026-12）：已发布文章 + 已发布播客单集按时间合并分页。
+ * 只给「无筛选、默认最新排序、未开站点可见窗口」的首页列表用（pages.ts renderList 判定）——
+ * 标签/分类/搜索/其它排序口径不混入播客，避免 0 阅读 0 点赞的单集把排序榜搅乱。
+ * 返回行统一形状：kind='podcast' 的行 slug 为单集 id 字符串、tags 为 '[]'、views/likes/pinned 为 0，
+ * episode/duration 带出（文章侧为 0）。排序与 listPosts 的 latest 同口径：pinned DESC + 时间倒序，
+ * 尾部用 (kind, id) 稳定次序，保证翻页不重不漏。
+ */
+export interface HomeFeedRow {
+  kind: 'post' | 'podcast'
+  id: number
+  slug: string
+  title: string
+  summary: string
+  cover: string
+  tags: string
+  views: number
+  likes: number
+  pinned: number
+  published_at: number | null
+  created_at: number
+  episode: number
+  duration: number
+}
+
+export interface ListHomeFeedResult {
+  items: HomeFeedRow[]
+  total: number
+  page: number
+  totalPages: number
+}
+
+export async function listHomeFeed(db: SqlDb, opts: { page?: number; limit?: number } = {}): Promise<ListHomeFeedResult> {
+  const page = clampInt(opts.page, 1, 1000, 1)
+  const limit = clampInt(opts.limit, 1, 100, 10)
+  const union = `SELECT 'post' AS kind, id, slug, title, summary, cover, tags, views, likes, pinned, published_at, created_at, 0 AS episode, 0 AS duration
+       FROM posts WHERE status = 'published' AND deleted_at IS NULL
+       UNION ALL
+       SELECT 'podcast' AS kind, id, CAST(id AS TEXT) AS slug, title, summary, cover, '[]' AS tags, 0 AS views, 0 AS likes, 0 AS pinned, published_at, created_at, episode, duration
+       FROM podcast_episodes WHERE status = 'published'`
+  const [itemsRes, countRes] = await Promise.all([
+    db
+      .prepare(`SELECT * FROM (${union}) ORDER BY pinned DESC, COALESCE(published_at, created_at) DESC, kind ASC, id DESC LIMIT ? OFFSET ?`)
+      .bind(limit, (page - 1) * limit)
+      .all<HomeFeedRow>(),
+    db
+      .prepare(
+        `SELECT ((SELECT COUNT(*) FROM posts WHERE status = 'published' AND deleted_at IS NULL) + (SELECT COUNT(*) FROM podcast_episodes WHERE status = 'published')) AS n`
+      )
+      .first<{ n: number }>(),
+  ])
+  const total = countRes?.n ?? 0
+  return { items: (itemsRes.results ?? []) as HomeFeedRow[], total, page, totalPages: Math.max(1, Math.ceil(total / limit)) }
+}
+
 export async function getPostBySlug(db: SqlDb, slug: string): Promise<PostRow | null> {
   // 回收站过滤：文章页与公开评论接口靠 status 兜底判可见性，已删行必须查不到（否则软删后照常渲染）
   return db.prepare('SELECT * FROM posts WHERE slug = ? AND deleted_at IS NULL').bind(slug).first<PostRow>()
@@ -424,10 +479,45 @@ export async function listApprovedComments(db: SqlDb, postId: number): Promise<C
 export async function listGuestbookComments(db: SqlDb): Promise<CommentRow[]> {
   const { results } = await db
     .prepare(
-      "SELECT c.* FROM comments c INDEXED BY idx_comments_post WHERE c.post_id = 0 AND c.weibo_id = 0 AND c.status = 'approved' ORDER BY c.created_at ASC LIMIT 500"
+      "SELECT c.* FROM comments c INDEXED BY idx_comments_post WHERE c.post_id = 0 AND c.weibo_id = 0 AND c.podcast_id = 0 AND c.status = 'approved' ORDER BY c.created_at ASC LIMIT 500"
     )
     .all<CommentRow>()
   return results ?? []
+}
+
+/** 播客单集已审核评论（单集独立页服务端渲染，结构与文章评论同构） */
+export async function listApprovedPodcastComments(db: SqlDb, podcastId: number): Promise<CommentRow[]> {
+  const { results } = await db
+    .prepare(
+      "SELECT c.* FROM comments c INDEXED BY idx_comments_podcast WHERE c.podcast_id = ? AND c.status = 'approved' ORDER BY c.created_at ASC LIMIT 500"
+    )
+    .bind(podcastId)
+    .all<CommentRow>()
+  return results ?? []
+}
+
+/** 播客单集已审核评论数（单集页与列表页计数） */
+export async function podcastCommentCount(db: SqlDb, podcastId: number): Promise<number> {
+  const r = await db
+    .prepare("SELECT COUNT(*) AS n FROM comments INDEXED BY idx_comments_podcast WHERE podcast_id = ? AND status = 'approved'")
+    .bind(podcastId)
+    .first<{ n: number }>()
+  return r?.n ?? 0
+}
+
+/** 批量取一组播客单集的已审核评论数：{podcastId: count}（首页列表混排用，口径同 weiboCommentCountMap） */
+export async function podcastCommentCountMap(db: SqlDb, podcastIds: number[]): Promise<Map<number, number>> {
+  if (!podcastIds.length) return new Map()
+  const ph = podcastIds.map(() => '?').join(',')
+  const { results } = await db
+    .prepare(
+      `SELECT podcast_id, COUNT(*) AS n FROM comments INDEXED BY idx_comments_podcast WHERE podcast_id IN (${ph}) AND status = 'approved' GROUP BY podcast_id`
+    )
+    .bind(...podcastIds)
+    .all<{ podcast_id: number; n: number }>()
+  const m = new Map<number, number>()
+  for (const r of results ?? []) m.set(r.podcast_id, r.n)
+  return m
 }
 
 /** 文章归档（/archives）：全部已发布文章的标题与时间，按时间倒序（上限 2000 篇）。
@@ -573,10 +663,10 @@ export async function listPublishedTagsCached(db: SqlDb): Promise<{ name: string
 
 /* ---------------- 历史上的今天（首页时光机卡） ---------------- */
 export interface OnThisDayItem {
-  kind: 'post' | 'weibo'
-  /** 跳转地址：/post/:slug 或 /weibo?wb=:id#wb-:id（?wb= 让 /weibo 定位到所在页） */
+  kind: 'post' | 'weibo' | 'podcast'
+  /** 跳转地址：/post/:slug、/weibo?wb=:id#wb-:id（?wb= 让 /weibo 定位到所在页）或 /podcast/:id */
   href: string
-  /** 展示文本：文章标题 / 微博正文摘要 */
+  /** 展示文本：文章 / 播客单集标题、微博正文摘要 */
   text: string
   /** 往年今日的整年时间戳 */
   ts: number
@@ -607,7 +697,12 @@ export const ON_THIS_DAY_MAX = 100
  * 纯函数：两路查询结果 → 剔空、合并、按时间倒序、封顶。
  * 与 SQL 拆开以便单测覆盖合并口径；nowTs 传查询时刻（毫秒），用于算 yearsAgo。
  */
-export function buildOnThisDayItems(postRows: OnThisDayRow[], weiboRows: OnThisDayRow[], nowTs: number): OnThisDayItem[] {
+export function buildOnThisDayItems(
+  postRows: OnThisDayRow[],
+  weiboRows: OnThisDayRow[],
+  nowTs: number,
+  podcastRows: OnThisDayRow[] = []
+): OnThisDayItem[] {
   // 年份口径与 SQL 侧 +28800 一致，走 cstDate 统一北京时间换算
   const thisYear = cstDate(nowTs).getUTCFullYear()
   const items: OnThisDayItem[] = []
@@ -620,6 +715,11 @@ export function buildOnThisDayItems(postRows: OnThisDayRow[], weiboRows: OnThisD
     const text = r.content.trim() || (weiboVideoView(r) ? '发了一段视频' : imgs.length ? `发了 ${imgs.length} 张图` : '')
     if (!text) continue
     items.push({ kind: 'weibo', href: `/weibo?wb=${r.key}#wb-${r.key}`, text: excerpt(text, 64), ts: r.ts, yearsAgo: thisYear - cstDate(r.ts).getUTCFullYear() })
+  }
+  for (const r of podcastRows) {
+    const title = String(r.title || '').trim()
+    if (!title) continue
+    items.push({ kind: 'podcast', href: `/podcast/${r.key}`, text: title, ts: r.ts, yearsAgo: thisYear - cstDate(r.ts).getUTCFullYear() })
   }
   return items.sort((a, b) => b.ts - a.ts).slice(0, ON_THIS_DAY_MAX)
 }
@@ -656,7 +756,7 @@ function parseOnThisDaySnapshot(raw: string | undefined): { day: string; items: 
 /** 计算 + 回填当天的往年今日快照：listOnThisDay 翻天首渲与每晚 cron 共用 */
 export async function refreshOnThisDay(db: SqlDb, dayKey = fmtDate(Date.now())): Promise<OnThisDayItem[]> {
   // 两侧比较基准都要 +28800 对齐北京时间：'now' 是 UTC 墙钟，直接比会让北京 0-8 点匹配到「昨天」的历史
-  const [postsRes, weiboRes] = await db.batch([
+  const [postsRes, weiboRes, podcastRes] = await db.batch([
     db
       .prepare(
         `SELECT slug AS key, title, '' AS content, '' AS images, '' AS video, COALESCE(published_at, created_at) AS ts
@@ -671,11 +771,20 @@ export async function refreshOnThisDay(db: SqlDb, dayKey = fmtDate(Date.now())):
          WHERE status = 'published' AND deleted_at IS NULL AND ${ON_THIS_DAY_MD} = strftime('%m-%d', 'now', '28800 seconds') AND ${ON_THIS_DAY_Y} < CAST(strftime('%Y', 'now', '28800 seconds') AS INTEGER)
          ORDER BY ts DESC LIMIT ${ON_THIS_DAY_SOURCE_LIMIT}`
       ),
+    // 播客单集（2026-12 曝光）：往年今日发布的已发布单集同样进「历史上的今天」
+    db
+      .prepare(
+        `SELECT id AS key, title, '' AS content, '' AS images, '' AS video, COALESCE(published_at, created_at) AS ts
+         FROM podcast_episodes
+         WHERE status = 'published' AND ${ON_THIS_DAY_MD} = strftime('%m-%d', 'now', '28800 seconds') AND ${ON_THIS_DAY_Y} < CAST(strftime('%Y', 'now', '28800 seconds') AS INTEGER)
+         ORDER BY ts DESC LIMIT ${ON_THIS_DAY_SOURCE_LIMIT}`
+      ),
   ])
   const items = buildOnThisDayItems(
     (postsRes.results ?? []) as unknown as OnThisDayRow[],
     (weiboRes.results ?? []) as unknown as OnThisDayRow[],
-    Date.now()
+    Date.now(),
+    (podcastRes?.results ?? []) as unknown as OnThisDayRow[]
   )
   await db
     .prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
@@ -1215,6 +1324,8 @@ const SCHEMA_COLUMNS: { table: string; column: string; ddl: string }[] = [
   // 老库（含今天早些时候建过 podcast_episodes 的库）缺列时补空串起步
   { table: 'podcast_episodes', column: 'transcript', ddl: "ALTER TABLE podcast_episodes ADD COLUMN transcript TEXT NOT NULL DEFAULT ''" },
   { table: 'comments', column: 'weibo_id', ddl: 'ALTER TABLE comments ADD COLUMN weibo_id INTEGER NOT NULL DEFAULT 0' },
+  // 播客单集评论（src/podcast.ts 单集页，2026-12）：归属列，其余三类评论固定为 0（留言板等值必须带 AND podcast_id = 0）
+  { table: 'comments', column: 'podcast_id', ddl: 'ALTER TABLE comments ADD COLUMN podcast_id INTEGER NOT NULL DEFAULT 0' },
   { table: 'comments', column: 'parent_id', ddl: 'ALTER TABLE comments ADD COLUMN parent_id INTEGER NOT NULL DEFAULT 0' },
   { table: 'comments', column: 'is_admin', ddl: 'ALTER TABLE comments ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0' },
   // 媒体体检查重指纹（src/audit.ts）：新上传在 saveUpload 时写入，存量由 hash-backfill 端点回填
@@ -1395,6 +1506,9 @@ const FTS_CHECK_INTERVAL_MS = 6 * 60 * 60_000
 // 导出供 tests/feed-index.test.ts 做双份登记镜像守卫
 export const SCHEMA_INDEXES = [
   'CREATE INDEX IF NOT EXISTS idx_comments_weibo ON comments (weibo_id, created_at)',
+  // 播客单集评论计数/列表（podcast_id 等值 + status 过滤，与 idx_comments_weibo 同款口径）；
+  // podcast_id 是老库运行时 ALTER 补的列 → 只进这里，不得进 schema.sql（归位规矩同 idx_comments_parent）
+  'CREATE INDEX IF NOT EXISTS idx_comments_podcast ON comments (podcast_id, created_at)',
   // idx_comments_post 的 schema.sql 副本自 MoBlog v1.0 就有，但 INDEXED BY 是硬约束（索引不在场语句直接
   // 报错）：这里兜底所有冷启动形态，老库若曾手工删过索引也能自愈（与 schema.sql 双份登记，tests/feed-index.test.ts 守卫）
   'CREATE INDEX IF NOT EXISTS idx_comments_post ON comments (post_id, created_at)',

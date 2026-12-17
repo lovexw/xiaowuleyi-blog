@@ -51,7 +51,7 @@ Body `{"delta": 1}` 或 `{"delta": -1}`，返回 `{"ok":true,"likes":7}`。计�
 微博点赞，同上。
 
 ### POST /api/public/guestbook
-留言板留言（`/guestbook` 页）。Body 与规则同 `POST /api/public/comments`（`nickname` / `content` / 蜜罐 `link` / 限流 / 审核），无 `slug`；管理员带 `parentId` 即以作者身份回复（楼中楼）。存储上留言板留言是 `post_id = 0 AND weibo_id = 0` 的评论。响应 `{ok, pending?}`。
+留言板留言（`/guestbook` 页）。Body 与规则同 `POST /api/public/comments`（`nickname` / `content` / 蜜罐 `link` / 限流 / 审核），无 `slug`；管理员带 `parentId` 即以作者身份回复（楼中楼）。存储上留言板留言是 `post_id = 0 AND weibo_id = 0 AND podcast_id = 0` 的评论（三列全 0 即留言板；播客评论的单集 id 落在 `podcast_id`，不会混进留言板）。响应 `{ok, pending?}`。
 
 ### GET /api/public/weibo/:id/comments
 微博的已展示评论（平铺 ASC，最多 200 条），元素含 `id/parent_id/is_admin/nickname/content/created_at`；前端按 `parent_id` 组装楼中楼。响应 `{comments, allowComments, adminAvatar}`——`adminAvatar` 是站点头像（settings.avatarUrl，可为空串），前端给 `is_admin` 评论的作者头像位用。settings `showCommentRegion` 开启时元素多 `ip_region`（**服务端已换算好的属地标签**，如「广东」「美国」，无快照为空串）；关闭时该键整体不出现（门控在 SELECT，不只是前端藏）。
@@ -60,7 +60,10 @@ Body `{"delta": 1}` 或 `{"delta": -1}`，返回 `{"ok":true,"likes":7}`。计�
 ### POST /api/public/weibo/:id/comments
 微博评论。规则同 `POST /api/public/comments`（蜜罐 / 限流 / 审核 / 管理员 `parentId` 回复），`nickname`/`content` 约束一致。
 
-**`parentId` 的回复权限**（三路评论共用）：楼中楼只开放**作者（管理员登录）**回复，其余 403 `{"error":"登录后才能回复…"}`（2026-11-13 精简：评论圈层与会员回复随会员体系删除，回复一律挂线程根）。
+### POST /api/public/podcast/:id/comments
+播客单集评论（`/podcast/:id` 单集独立页评论区使用）。Body 同 `POST /api/public/comments`，但用路径里的单集 id 定位（不需要 `slug`）：`{ "nickname": "听众", "content": "讲得真好", "link": "" }`。校验单集存在且为 `published`、播客栏目已启用（`podcastEnabled === '1'`），否则 404「这期播客不存在」；其余规则同文章评论（限流 / 开启留言 / 先审后展 / 蜜罐 / 管理员 `parentId` 作者回复）。落在 `comments` 表 `podcast_id = 单集 id`、`post_id = 0`、`weibo_id = 0`（与文章 / 微博 / 留言板互不串门）；评论提交后自动清页面边缘缓存，审核通过 / 作者回复同样会清。
+
+**`parentId` 的回复权限**（四路评论共用）：楼中楼只开放**作者（管理员登录）**回复，其余 403 `{"error":"登录后才能回复…"}`（2026-11-13 精简：评论圈层与会员回复随会员体系删除，回复一律挂线程根）。
 
 ### POST /api/public/links/apply
 友链申请（访客提交，进入待审核）。Body：
@@ -270,7 +273,7 @@ AI 可获取面（`src/llms.ts`，`text/plain; charset=utf-8`，`public, max-age
   "status": "published", "published_at": 0 }
 ```
 
-`title` ≤ 60 字；`summary` ≤ 2000 字（纯文本，换行保留）；`audio` 只收站内 `/images/` 地址（先经上传端点拿到），`cover` 收站内 `/images/` 或 `http(s)`；`episode` 0-9999（0 = 不编号），`duration` 0-359999 秒；`transcript` ≤ 30000 字（纯文本，每段行首 `[mm:ss]` 或 `[h:mm:ss]` 标记起始秒数，散行并入上一段；前台点击段落把音频跳到该秒，无时间戳则整篇按 0 秒一段）；`status=published` 必须带音频。`audio_size` / `audio_mime` 由服务端回查 uploads 登记落库，不信客户端；RSS 的 `enclosure` 用这两个值。节目级设置（`podcastEnabled` 三态 `'' | '1' | '0'`、`podcastTitle`、`podcastDescription`、`podcastAuthor`、`podcastCover`、`podcastCategory`）走 `PUT /api/admin/settings`。公开面：`/podcast`（栏目未启用 404）、`/podcast.xml`（iTunes RSS，未启用 404）、`/images/*` 支持单段 Range（206 / 416，音频续播拖动进度）。
+`title` ≤ 60 字；`summary` ≤ 2000 字（纯文本，换行保留）；`audio` 只收站内 `/images/` 地址（先经上传端点拿到），`cover` 收站内 `/images/` 或 `http(s)`；`episode` 0-9999（0 = 不编号），`duration` 0-359999 秒；`transcript` ≤ 30000 字（纯文本，每段行首 `[mm:ss]` 或 `[h:mm:ss]` 标记起始秒数，散行并入上一段；前台点击段落把音频跳到该秒，无时间戳则整篇按 0 秒一段）；`status=published` 必须带音频。`audio_size` / `audio_mime` 由服务端回查 uploads 登记落库，不信客户端；RSS 的 `enclosure` 用这两个值。节目级设置（`podcastEnabled` 三态 `'' | '1' | '0'`、`podcastTitle`、`podcastDescription`、`podcastAuthor`、`podcastCover`、`podcastCategory`）走 `PUT /api/admin/settings`。公开面：`/podcast`（栏目未启用 404）、**单集独立页 `/podcast/:id`**（未启用 / 不存在 / 草稿均为 404；大封面、简介、播放器、文字稿与评论区，评论区复用 `POST /api/public/podcast/:id/comments`）、`/podcast.xml`（iTunes RSS，未启用 404；每个 item 的 `<link>` 指向对应 `/podcast/:id` 单集页）、`/images/*` 支持单段 Range（206 / 416，音频续播拖动进度）。站点首页文章列表在默认「最新」排序且未开可见窗口时会把已发布播客单集一起混排（带「播客 · EP.xx」徽标、链接到单集页；标签 / 搜索 / 其它排序不混入）；「历史上的今天」也纳入往年今日发布的已发布单集（标签「播客」）。单集页与 `/podcast`、`/podcast.xml`、`/sitemap.xml` 均进页面边缘缓存白名单 / sitemap 收录。删除单集时级联删除其下评论（`DELETE /api/admin/podcast/:id`）。
 
 ### 分类
 | 方法 | 路径 | 说明 |
@@ -325,9 +328,9 @@ AI 可获取面（`src/llms.ts`，`text/plain; charset=utf-8`，`public, max-age
 ### 评论
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/admin/comments?status=all\|pending\|approved&type=all\|post\|weibo&page=1` | 列表（`type` 拆分文章评论 / 微博评论 / 留言板（`guestbook`）；附文章标题/slug、微博内容、父评论昵称） |
+| GET | `/api/admin/comments?status=all\|pending\|approved&type=all\|post\|weibo\|podcast\|guestbook&page=1` | 列表（`type` 拆分文章评论 / 微博评论 / 播客评论 / 留言板；附文章标题/slug、微博内容、`podcast_title` / `podcast_episode`、父评论昵称） |
 | PUT | `/api/admin/comments/:id` | Body `{status:"approved"\|"pending"}`（通过 / 隐藏） |
-| POST | `/api/admin/comments/:id/replies` | Body `{content}`，以作者身份回复该评论（文章/微博/留言板通用），挂在同一顶层评论下，直接展示并带「作者」徽标 |
+| POST | `/api/admin/comments/:id/replies` | Body `{content}`，以作者身份回复该评论（文章/微博/播客/留言板通用），挂在同一顶层评论下，直接展示并带「作者」徽标；回复继承原评论的归属列（含 `podcast_id`） |
 | DELETE | `/api/admin/comments/:id` | 删除（连带其下的回复） |
 
 ### 设置 / 账号 / 工具

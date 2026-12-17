@@ -315,8 +315,8 @@ export async function notifyAdminText(env: Env, text: string): Promise<boolean> 
 }
 
 export interface CommentNotice {
-  /** 来源：文章留言 / 微博评论 / 留言板 */
-  kind: 'post' | 'weibo' | 'guestbook'
+  /** 来源：文章留言 / 微博评论 / 播客单集评论 / 留言板 */
+  kind: 'post' | 'weibo' | 'podcast' | 'guestbook'
   /** 文章标题或微博正文摘要（weibo/guestbook 可省） */
   context?: string
   nickname: string
@@ -340,7 +340,9 @@ export async function notifyAdminComment(env: Env, n: CommentNotice): Promise<vo
         ? `💬《${n.context || '文章'}》有新留言`
         : n.kind === 'weibo'
           ? `💬 微博「${excerpt(n.context || '', 32)}」有新评论`
-          : '💬 留言板有新留言'
+          : n.kind === 'podcast'
+            ? `💬 播客《${n.context || '单集'}》有新评论`
+            : '💬 留言板有新留言'
     const flag = n.pending ? '⏳ 待审核 · ' : ''
     const link = n.siteBase ? `\n\n👉 ${n.siteBase}${n.path}` : ''
     // 待审时附一条后台深链：评论页支持 ?status=pending，手机上点开即到审核位

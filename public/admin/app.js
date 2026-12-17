@@ -2588,12 +2588,15 @@ async function viewComments() {
     .map((cm) => {
       const wbText = String(cm.weibo_content || '').replace(/\s+/g, ' ').trim()
       const wbShort = wbText.length > 16 ? wbText.slice(0, 16) + '…' : wbText
-      const typeChip = cm.post_id ? '文章' : cm.weibo_id ? '微博' : '留言板'
+      const typeChip = cm.post_id ? '文章' : cm.weibo_id ? '微博' : cm.podcast_id ? '播客' : '留言板'
+      const pdNo = cm.podcast_episode ? `EP.${String(cm.podcast_episode).padStart(2, '0')}` : ''
       const target = cm.post_id
         ? `<a class="comment-post" href="/post/${esc(cm.post_slug)}#comments" target="_blank">《${esc(cm.post_title)}》</a>`
         : cm.weibo_id
           ? `<a class="comment-post" href="/weibo?wb=${cm.weibo_id}#wb-${cm.weibo_id}" target="_blank">微博${wbShort ? ` · ${esc(wbShort)}` : ''}</a>`
-          : `<a class="comment-post" href="/guestbook" target="_blank">留言板</a>`
+          : cm.podcast_id
+            ? `<a class="comment-post" href="/podcast/${cm.podcast_id}#comments" target="_blank">播客${pdNo ? ` · ${pdNo}` : ''}${cm.podcast_title ? ` · ${esc(cm.podcast_title)}` : ''}</a>`
+            : `<a class="comment-post" href="/guestbook" target="_blank">留言板</a>`
       return `<div class="comment-row">
       <div class="comment-main">
         <div class="comment-meta">
@@ -2630,8 +2633,8 @@ async function viewComments() {
     `<div class="page-head"><div><div class="page-title">评论</div><div class="page-sub">共 ${d.total} 条</div></div></div>
     <div class="toolbar">
       <div class="tabs">
-        ${['all', 'post', 'weibo', 'guestbook']
-          .map((t) => `<button class="tab${t === type ? ' is-active' : ''}" data-type="${t}">${{ all: '全部', post: '文章评论', weibo: '微博评论', guestbook: '留言板' }[t]}</button>`)
+        ${['all', 'post', 'weibo', 'podcast', 'guestbook']
+          .map((t) => `<button class="tab${t === type ? ' is-active' : ''}" data-type="${t}">${{ all: '全部', post: '文章评论', weibo: '微博评论', podcast: '播客评论', guestbook: '留言板' }[t]}</button>`)
           .join('')}
       </div>
       <div class="tabs">

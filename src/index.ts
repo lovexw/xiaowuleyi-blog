@@ -11,7 +11,7 @@ import { buildLlmsFullTxt, buildLlmsStub, buildLlmsTxt } from './llms'
 import { goPageHtml, isTrustedOutHost } from './outlink'
 import { htmlEtagMiddleware } from './html-etag'
 import { imageCacheMatch, imageCachePut, pageCacheMiddleware } from './pagecache'
-import { renderAbout, renderArchive, renderCategory, renderGuestbook, renderHome, renderLinks, renderNotFound, renderPage, renderPodcast, renderPost, renderSearch, renderWeibo } from './pages'
+import { renderAbout, renderArchive, renderCategory, renderGuestbook, renderHome, renderLinks, renderNotFound, renderPage, renderPodcast, renderPodcastEpisode, renderPost, renderSearch, renderWeibo } from './pages'
 import { buildPodcastRss, getPodcastLastmod, listPublishedPodcastEpisodes, podcastEnabled, PODCAST_RSS_PATH } from './podcast'
 import { canEverUnlock, gateHashesOf, GATE_COOKIE, GATE_TTL_MS, mergeGateCookie, normalizeAccess, verifyGatePassword, type GateLevel } from './protect'
 import { installedManifest, pluginFileKey, readInstalled } from './pluginpkg'
@@ -111,7 +111,7 @@ type PublicHandler = (c: Context<{ Bindings: Env; Variables: { user: SessionUser
  * 边缘缓存命中时中间件根本不执行，也就不查库；/api、/admin、订阅源、.md 镜像、
  * 404 都不挂（它们不走主题页壳）。公告写操作在 api.ts 里 purge 页面缓存，
  * 起止时间边界另由 pageOpts 的 X-Page-TTL 夹住边缘副本有效期（见 announce.ts 文件头） */
-const ANNOUNCE_PATHS = ['/', '/tag/:tag', '/category/:slug', '/post/:slug', '/page/:slug', '/about', '/archives', '/guestbook', '/weibo', '/links', '/search', '/podcast']
+const ANNOUNCE_PATHS = ['/', '/tag/:tag', '/category/:slug', '/post/:slug', '/page/:slug', '/about', '/archives', '/guestbook', '/weibo', '/links', '/search', '/podcast', '/podcast/:id']
 for (const path of ANNOUNCE_PATHS) {
   app.use(path, async (c, next) => {
     c.set('announce', await announceBarFor(c.env.DB, Date.now()))
@@ -137,6 +137,8 @@ app.get('/weibo', (c) => renderWeibo(c))
 app.get('/links', renderLinks)
 app.get('/search', renderSearch)
 app.get('/podcast', renderPodcast)
+// 播客单集独立页（/podcast/:id）：未启用 / 草稿 / 不存在一律 404；?id 非数字走同一 404
+app.get('/podcast/:id', renderPodcastEpisode)
 
 // 播客订阅源（/podcast.xml，Apple Podcasts / 小宇宙等通用 iTunes RSS）：未启用栏目一律 404
 // （与 /podcast 页面同口径）；闭站中间件同样覆盖。缓存头同 RSS（600s，边缘缓存白名单另有 /podcast.xml）
@@ -297,6 +299,8 @@ app.get('/sitemap.xml', async (c) => {
     podcastEnabled(settings) ? getPodcastLastmod(c.env.DB) : Promise.resolve(0),
   ])
   const siteUrl = siteBase(settings, new URL(c.req.url).origin)
+  // 单集页收录：仅栏目启用时取已发布单集（updated_at 作为 lastmod）
+  const sitemapEpisodes = podcastEnabled(settings) ? await listPublishedPodcastEpisodes(c.env.DB) : []
   const lastmodBySlug = new Map(catLastmod.map((r) => [r.slug, r.lastmod]))
   c.header('Content-Type', 'application/xml; charset=utf-8')
   c.header('Cache-Control', 'public, max-age=600')
@@ -312,7 +316,8 @@ app.get('/sitemap.xml', async (c) => {
       }),
       pages,
       wbLastmod || undefined,
-      podcastLastmod || undefined
+      podcastLastmod || undefined,
+      sitemapEpisodes.map((e) => ({ id: e.id, updated_at: e.updated_at }))
     )
   )
 })

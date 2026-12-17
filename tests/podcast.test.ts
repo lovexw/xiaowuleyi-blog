@@ -13,6 +13,8 @@ import {
   podcastAudioUrl,
   podcastCoverUrl,
   podcastEnabled,
+  podcastEpisodeContentHtml,
+  podcastEpisodePath,
   podcastTitleOf,
   podcastAuthorOf,
   podcastDescriptionOf,
@@ -22,7 +24,8 @@ import {
 } from '../src/podcast.ts'
 import { AUDIO_MIME_BY_EXT, AUDIO_MIMES, audioExtOf, parseRangeHeader, saveUpload, sniffAudioExt } from '../src/store.ts'
 import { pageCacheKeyFor, isImageStorable } from '../src/pagecache.ts'
-import { DEFAULT_SETTINGS } from '../src/db.ts'
+import { buildOnThisDayItems, DEFAULT_SETTINGS } from '../src/db.ts'
+import { buildSitemap } from '../src/rss.ts'
 import { siteNav } from '../src/render.ts'
 import type { SettingsMap } from '../src/types.ts'
 
@@ -303,6 +306,8 @@ test('buildPodcastRss：只出已发布且音频有效的单集，iTunes 字段�
   assert.ok(xml.includes('<itunes:episode>1</itunes:episode>'))
   assert.ok(xml.includes('<itunes:image href="https://blog.example.com/images/u/202601/ep1.jpg"/>'))
   assert.ok(xml.includes('<guid isPermaLink="false">podcast-ep-7</guid>'))
+  // 单集独立页（/podcast/:id）作为 item link（2026-12）：站点列表页只是目录，具体单集才是被索引的落地页
+  assert.ok(xml.includes('<link>https://blog.example.com/podcast/7</link>'))
   // 草稿与坏音频不进 feed
   assert.ok(!xml.includes('草稿不该出现'))
   assert.ok(!xml.includes('坏音频不该出现'))
@@ -378,4 +383,65 @@ test('saveUpload 传空 ext 时落库键不带扩展名（播客音频避开 CDN
   // 带扩展名的常规上传不受影响
   const img = await saveUpload(env, new Uint8Array([1, 2, 3]).buffer, 'image/png', 'a.png', 'png')
   assert.match(img, /^\/images\/u\/\d{6}\/[a-z0-9]+\.png$/)
+})
+
+/* ---------------- 单集独立页 / 历史上的今天 / 首页混排 / 播客评论登记 ---------------- */
+
+test('podcastEpisodeContentHtml：单集独立页含播放器标记、文稿跳转、返回与 RSS 入口，正文转义', () => {
+  assert.equal(podcastEpisodePath(7), '/podcast/7')
+  const ep = podcastView(row({ id: 7, transcript: '[0:00] 开场\n[1:05] 第二段 <b>' }))!
+  const html = podcastEpisodeContentHtml({ settings: baseSettings, episode: ep })
+  assert.ok(html.includes('data-pd-root'))
+  assert.ok(html.includes('data-pd-ep'))
+  assert.ok(html.includes('data-id="7"'))
+  assert.ok(html.includes('class="pd-ep-single-title"'))
+  assert.ok(html.includes('href="/podcast"'))
+  assert.ok(html.includes('href="/podcast.xml"'))
+  assert.ok(html.includes('data-pd-seek="65"'))
+  assert.ok(html.includes('第二段 &lt;b&gt;'))
+  assert.ok(!html.includes('第二段 <b>'))
+})
+
+test('buildOnThisDayItems：播客单集与文章/微博一起按时间倒序进「历史上的今天」', () => {
+  const nowTs = Date.UTC(2026, 11, 17, 4, 0, 0)
+  const items = buildOnThisDayItems(
+    [{ key: 'hello', title: '旧文章', content: '', images: '', video: '', ts: Date.UTC(2025, 11, 17, 2) }],
+    [],
+    nowTs,
+    [{ key: '3', title: '旧单集', content: '', images: '', video: '', ts: Date.UTC(2024, 11, 17, 2) }]
+  )
+  assert.equal(items[0].kind, 'post')
+  const pod = items.find((i) => i.kind === 'podcast')
+  assert.ok(pod)
+  assert.equal(pod!.href, '/podcast/3')
+  assert.equal(pod!.text, '旧单集')
+  assert.equal(pod!.yearsAgo, 2)
+  // 空标题单集不占位
+  const none = buildOnThisDayItems([], [], nowTs, [{ key: '4', title: '  ', content: '', images: '', video: '', ts: Date.UTC(2024, 11, 17, 2) }])
+  assert.equal(none.length, 0)
+})
+
+test('buildSitemap：播客单集独立页随栏目收录（/podcast/:id）', () => {
+  const xml = buildSitemap(baseSettings, [], 'https://blog.example.com', [], [], 0, 1_700_000_000_000, [
+    { id: 7, updated_at: 1_700_000_000_000 },
+  ])
+  assert.ok(xml.includes('<loc>https://blog.example.com/podcast</loc>'))
+  assert.ok(xml.includes('<loc>https://blog.example.com/podcast/7</loc>'))
+})
+
+test('播客评论：schema.sql 与 db.ts 增量迁移都有 comments.podcast_id 与 idx_comments_podcast', () => {
+  const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8')
+  const dbSrc = readFileSync(new URL('../src/db.ts', import.meta.url), 'utf8')
+  const apiSrc = readFileSync(new URL('../src/api.ts', import.meta.url), 'utf8')
+  assert.ok(schema.includes('podcast_id INTEGER NOT NULL DEFAULT 0'))
+  assert.ok(dbSrc.includes("ALTER TABLE comments ADD COLUMN podcast_id INTEGER NOT NULL DEFAULT 0"))
+  assert.ok(dbSrc.includes('CREATE INDEX IF NOT EXISTS idx_comments_podcast ON comments (podcast_id, created_at)'))
+  assert.ok(apiSrc.includes("api.post('/public/podcast/:id/comments'"))
+  // 留言板等值必须同时排掉播客评论（post_id/weibo_id 均为 0 的播客评论不得混进留言板）
+  assert.ok(dbSrc.includes('c.post_id = 0 AND c.weibo_id = 0 AND c.podcast_id = 0'))
+  // 首页混排：db.ts 里有 listHomeFeed，pages.ts 首页列表按需调用
+  const pagesSrc = readFileSync(new URL('../src/pages.ts', import.meta.url), 'utf8')
+  assert.ok(dbSrc.includes('export async function listHomeFeed'))
+  assert.ok(pagesSrc.includes('listHomeFeed(c.env.DB'))
+  assert.ok(pagesSrc.includes('export async function renderPodcastEpisode'))
 })

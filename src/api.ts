@@ -109,7 +109,7 @@ import { suggestSearch } from './fts'
 import { sanitizeHtml } from './sanitize'
 import { cleanupUnreferenced, backfillHashes, mergeAllDuplicates, mergeDuplicate, runAudit } from './audit'
 import { imageExtOf, MAX_REMOTE_IMAGES, MAX_UPLOAD_BYTES, mediaDeleteKeys, saveUpload, sniffImageExt, sniffUploadExt, sniffVideoCodec, transferImage, AUDIO_MIME_BY_EXT, MAX_AUDIO_UPLOAD_BYTES, mimeOfKey, sniffAudioExt } from './store'
-import { getPodcastEpisodeById, listPodcastEpisodes, parsePodcastEpisodePayload, podcastEnabled } from './podcast'
+import { getPodcastEpisodeById, listPodcastEpisodes, parsePodcastEpisodePayload, podcastEnabled, podcastView } from './podcast'
 import { gateHashesOf, hashGatePassword, normalizeAccess } from './protect'
 import { generateTotpSecret, totpProvisioningUri, verifyTotp } from './totp'
 import { qrMatrix } from './qrcode'
@@ -1502,6 +1502,8 @@ api.post('/admin/podcast/:id/status', async (c) => {
 api.delete('/admin/podcast/:id', async (c) => {
   const id = parseId(c.req.param('id'))
   if (!id) return jsonError('单集不存在', 404)
+  // 单集评论随单集删除（与文章/微博删文清评论同口径；评论没有回收站）
+  await c.env.DB.prepare('DELETE FROM comments WHERE podcast_id = ?').bind(id).run()
   // 不顺手删图床文件：同一音频可能被其它单集/文章引用，孤儿媒体由「媒体体检 → 清理未引用」统一处理
   await c.env.DB.prepare('DELETE FROM podcast_episodes WHERE id = ?').bind(id).run()
   c.executionCtx.waitUntil(purgePageCache(c.env.DB))
@@ -1985,17 +1987,19 @@ api.get('/admin/comments', async (c) => {
   }
   if (type === 'post') where.push('c.post_id > 0')
   else if (type === 'weibo') where.push('c.weibo_id > 0')
-  else if (type === 'guestbook') where.push('c.post_id = 0 AND c.weibo_id = 0')
+  else if (type === 'podcast') where.push('c.podcast_id > 0')
+  else if (type === 'guestbook') where.push('c.post_id = 0 AND c.weibo_id = 0 AND c.podcast_id = 0')
   const whereSql = where.length ? 'WHERE ' + where.join(' AND ') : ''
   // guestbook 等值分支强制走 idx_comments_post（P0-3 防线，2026-11 审计 P2-2 补口）：
   // 规划器会误选 idx_comments_weibo——weibo_id=0 会扫进全部文章评论（EQP 实测），别信规划器
   const indexHint = type === 'guestbook' ? 'INDEXED BY idx_comments_post' : ''
   const [listRes, countRes, pendingRes] = await Promise.all([
     c.env.DB.prepare(
-      `SELECT c.*, p.title AS post_title, p.slug AS post_slug, w.content AS weibo_content, pc.nickname AS parent_nickname
+      `SELECT c.*, p.title AS post_title, p.slug AS post_slug, w.content AS weibo_content, pe.title AS podcast_title, pe.episode AS podcast_episode, pc.nickname AS parent_nickname
        FROM comments c ${indexHint}
        LEFT JOIN posts p ON p.id = c.post_id
        LEFT JOIN weibo w ON w.id = c.weibo_id
+       LEFT JOIN podcast_episodes pe ON pe.id = c.podcast_id
        LEFT JOIN comments pc ON pc.id = c.parent_id
        ${whereSql} ORDER BY c.created_at DESC LIMIT ? OFFSET ?`
     )
@@ -2028,11 +2032,12 @@ api.post('/admin/comments/:id/replies', async (c) => {
   if (!target) return jsonError('评论不存在', 404)
   const user = c.get('user')
   await c.env.DB.prepare(
-    'INSERT INTO comments (post_id, weibo_id, parent_id, is_admin, nickname, content, status, ip, created_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)'
+    'INSERT INTO comments (post_id, weibo_id, podcast_id, parent_id, is_admin, nickname, content, status, ip, created_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)'
   )
     .bind(
       target.post_id,
       target.weibo_id,
+      Number(target.podcast_id) || 0,
       target.parent_id || target.id,
       (user.display_name || user.username).slice(0, 24),
       content,
@@ -2939,7 +2944,7 @@ type CommentBody = {
 async function publicComment(
   c: Context<AppEnv>,
   o: {
-    kind: 'post' | 'guestbook' | 'weibo'
+    kind: 'post' | 'guestbook' | 'weibo' | 'podcast'
     /** 文案称呼：「留言」/「评论」（内容为空、回复不存在等） */
     noun: string
     closedMessage: string
@@ -2949,7 +2954,7 @@ async function publicComment(
     /** 归属与通知上下文；目标不存在返回 Response（404）。visCutoff = 页面口径的可见窗口
      *  生效 cutoff（0 = 放行）——目标行时间早于它时按「不存在」404（防「直链 404 但留言
      *  接口 200」的存在性探测旁路，与旧 slug 301 的信息差禁令同款） */
-    target: (body: CommentBody | null, visCutoff: number) => Promise<{ postId: number; weiboId: number; context?: string; path: string } | Response>
+    target: (body: CommentBody | null, visCutoff: number) => Promise<{ postId: number; weiboId: number; podcastId: number; context?: string; path: string } | Response>
   }
 ): Promise<Response> {
   const db = c.env.DB
@@ -2972,7 +2977,7 @@ async function publicComment(
   // 探测旁路」——豁免规则单一来源 utils.pageWindowCutoff（管理员豁免仅文章）。
   // user 已在上面加载，这里直接复用，不再各查一次会话
   const visCutoff =
-    o.kind === 'guestbook'
+    o.kind === 'guestbook' || o.kind === 'podcast'
       ? 0
       : pageWindowCutoff(settings, o.kind === 'weibo' ? 'weibo' : 'posts', { admin: !!user })
 
@@ -2988,8 +2993,14 @@ async function publicComment(
     // 楼中楼只开放作者回复（游客匿名楼中楼是刷量面）——回复一律挂线程根（parent.parent_id || parent.id）
     if (!user) return jsonError(`登录后才能回复${o.noun}`, 403)
     const scopeCond =
-      o.kind === 'post' ? 'c.post_id = ?' : o.kind === 'weibo' ? 'c.weibo_id = ?' : 'c.post_id = 0 AND c.weibo_id = 0'
-    const scopeBind = o.kind === 'guestbook' ? [] : [o.kind === 'post' ? t.postId : t.weiboId]
+      o.kind === 'post'
+        ? 'c.post_id = ?'
+        : o.kind === 'weibo'
+          ? 'c.weibo_id = ?'
+          : o.kind === 'podcast'
+            ? 'c.podcast_id = ?'
+            : 'c.post_id = 0 AND c.weibo_id = 0 AND c.podcast_id = 0'
+    const scopeBind = o.kind === 'guestbook' ? [] : [o.kind === 'post' ? t.postId : o.kind === 'weibo' ? t.weiboId : t.podcastId]
     parent = await db
       .prepare(`SELECT c.* FROM comments c WHERE c.id = ? AND ${scopeCond}`)
       .bind(parentId, ...scopeBind)
@@ -3000,11 +3011,12 @@ async function publicComment(
     // 作者发言（回复或自己留言）：直接展示，带「作者」徽标
     await db
       .prepare(
-        "INSERT INTO comments (post_id, weibo_id, parent_id, is_admin, nickname, content, status, ip, ip_region, created_at) VALUES (?, ?, ?, 1, ?, ?, 'approved', ?, ?, ?)"
+        "INSERT INTO comments (post_id, weibo_id, podcast_id, parent_id, is_admin, nickname, content, status, ip, ip_region, created_at) VALUES (?, ?, ?, ?, 1, ?, ?, 'approved', ?, ?, ?)"
       )
       .bind(
         t.postId,
         t.weiboId,
+        t.podcastId,
         parent ? parent.parent_id || parent.id : 0,
         (user.display_name || user.username).slice(0, 24),
         content,
@@ -3035,11 +3047,12 @@ async function publicComment(
   if (o.withContact) {
     await db
       .prepare(
-        'INSERT INTO comments (post_id, weibo_id, parent_id, is_admin, nickname, email, website, qq, avatar, content, status, ip, ip_region, created_at) VALUES (?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO comments (post_id, weibo_id, podcast_id, parent_id, is_admin, nickname, email, website, qq, avatar, content, status, ip, ip_region, created_at) VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
       )
       .bind(
         t.postId,
         t.weiboId,
+        t.podcastId,
         nickname,
         String(body?.email || '').slice(0, 100),
         String(body?.website || '').slice(0, 200),
@@ -3055,9 +3068,9 @@ async function publicComment(
   } else {
     await db
       .prepare(
-        'INSERT INTO comments (post_id, weibo_id, parent_id, is_admin, nickname, qq, avatar, content, status, ip, ip_region, created_at) VALUES (?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO comments (post_id, weibo_id, podcast_id, parent_id, is_admin, nickname, qq, avatar, content, status, ip, ip_region, created_at) VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)'
       )
-      .bind(t.postId, t.weiboId, nickname, guestQQ, guestAvatar, content, pending ? 'pending' : 'approved', ip, ipRegion, now)
+      .bind(t.postId, t.weiboId, t.podcastId, nickname, guestQQ, guestAvatar, content, pending ? 'pending' : 'approved', ip, ipRegion, now)
       .run()
   }
   // 新留言推送到 Telegram（异步，不阻塞回复；开关在后台「设置 → 外部发布」）
@@ -3085,7 +3098,7 @@ api.post('/public/comments', async (c) =>
       if (!post || post.status !== 'published') return jsonError('文章不存在', 404)
       // 站点可见窗口：窗口外文章的留言同口径 404（直链已是 404，留言接口不能多透露一个比特）
       if (visCutoff && (post.published_at ?? post.created_at ?? 0) < visCutoff) return jsonError('文章不存在', 404)
-      return { postId: post.id, weiboId: 0, context: post.title, path: `/post/${encodeURIComponent(post.slug)}#comments` }
+      return { postId: post.id, weiboId: 0, podcastId: 0, context: post.title, path: `/post/${encodeURIComponent(post.slug)}#comments` }
     },
   })
 )
@@ -3096,7 +3109,7 @@ api.post('/public/guestbook', async (c) =>
     noun: '留言',
     closedMessage: '作者已关闭留言',
     freqMessage: '留言太频繁，休息一下吧',
-    target: async () => ({ postId: 0, weiboId: 0, path: '/guestbook' }),
+    target: async () => ({ postId: 0, weiboId: 0, podcastId: 0, path: '/guestbook' }),
   })
 )
 /* ---------------- 微博互动（点赞 + 评论，公开） ---------------- */
@@ -3209,7 +3222,27 @@ api.post('/public/weibo/:id/comments', async (c) => {
       if (!wb || wb.status !== 'published') return jsonError('这条微博不存在', 404)
       // 站点可见窗口：窗口外微博的评论同口径 404（直链 /weibo 定位不到，评论接口不能多透露一个比特）
       if (visCutoff && (wb.published_at ?? wb.created_at ?? 0) < visCutoff) return jsonError('这条微博不存在', 404)
-      return { postId: 0, weiboId: id, context: excerpt(wb.content, 40), path: `/weibo?wb=${id}#wb-${id}` }
+      return { postId: 0, weiboId: id, podcastId: 0, context: excerpt(wb.content, 40), path: `/weibo?wb=${id}#wb-${id}` }
+    },
+  })
+})
+
+/* 播客单集评论（/podcast/:id 评论区，2026-12）：落 comments 表 podcast_id 归属（post_id/weibo_id 为 0）。
+ * 栏目未启用 / 单集草稿或不存在 / 音频无效一律 404，与单集页同口径；反馈提醒跳过（播客无可见窗口）。 */
+api.post('/public/podcast/:id/comments', async (c) => {
+  const id = parseId(c.req.param('id'))
+  if (!id) return jsonError('参数错误')
+  return publicComment(c, {
+    kind: 'podcast',
+    noun: '评论',
+    closedMessage: '作者已关闭评论',
+    freqMessage: '评论太频繁，休息一下吧',
+    target: async () => {
+      const settings = await getSettings(c.env.DB)
+      if (!podcastEnabled(settings)) return jsonError('这期播客不存在', 404)
+      const row = await getPodcastEpisodeById(c.env.DB, id)
+      if (!row || row.status !== 'published' || !podcastView(row)) return jsonError('这期播客不存在', 404)
+      return { postId: 0, weiboId: 0, podcastId: id, context: row.title, path: `/podcast/${id}#comments` }
     },
   })
 })

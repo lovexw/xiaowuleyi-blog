@@ -254,6 +254,12 @@ export interface HomePostView {
   likes: number
   pinned: boolean
   commentCount?: number
+  /** 列表混排类型：缺省 = 文章（链接 /post/:slug）；'podcast' = 播客单集（链接 href 的独立页） */
+  kind?: 'post' | 'podcast'
+  /** 链接地址（仅 podcast 行带；文章缺省按 /post/:slug 拼） */
+  href?: string
+  /** 列表徽标（如「播客 · EP.01」），主题渲染在标题/元信息行 */
+  badge?: string
 }
 
 /** 前台导航/文章页用的分类轻量视图 */
@@ -1294,7 +1300,7 @@ function commentAvatarHtml(c: CommentRow, adminAvatar?: string): string {
 }
 
 export interface OnThisDayItemView {
-  kind: 'post' | 'weibo'
+  kind: 'post' | 'weibo' | 'podcast'
   href: string
   text: string
   ts: number
@@ -1313,7 +1319,7 @@ function otdRow(it: OnThisDayItemView): string {
   return `<a class="otd-item" href="${esc(it.href)}">
   <span class="otd-year">${cstDate(it.ts).getUTCFullYear()}<i>${otdYearLabel(it.yearsAgo)}</i></span>
   <span class="otd-text">${esc(it.text)}</span>
-  <span class="otd-kind">${it.kind === 'post' ? '文章' : '微博'}</span>
+  <span class="otd-kind">${it.kind === 'post' ? '文章' : it.kind === 'podcast' ? '播客' : '微博'}</span>
 </a>`
 }
 
@@ -1453,6 +1459,8 @@ export function commentsHtml(o: {
   tip?: string
   /** 留言板模式：区块与表单换成 guestbook 专用 id，提交目标不同 */
   guestbook?: boolean
+  /** 播客单集评论（/podcast/:id）：表单带 data-podcast-id，site.js 提交到 /api/public/podcast/:id/comments */
+  podcastId?: number
   /** 展示评论 IP 属地（settings.showCommentRegion）：标签由 ipRegionLabel 单点格式化，
    *  关闭时不渲染；采集与出参门控见 api.ts */
   showRegion?: boolean
@@ -1526,7 +1534,9 @@ export function commentsHtml(o: {
   const form = o.allowComments
     ? o.guestbook
       ? `<form id="guestbook-form" class="cmt-form${o.adminName ? ' is-admin' : ''}" data-guestbook="1">${formInner}</form>`
-      : `<form id="comment-form" class="cmt-form${o.adminName ? ' is-admin' : ''}" data-slug="${esc(o.slug)}">${formInner}</form>`
+      : o.podcastId
+        ? `<form id="comment-form" class="cmt-form${o.adminName ? ' is-admin' : ''}" data-podcast-id="${Math.floor(Number(o.podcastId) || 0)}">${formInner}</form>`
+        : `<form id="comment-form" class="cmt-form${o.adminName ? ' is-admin' : ''}" data-slug="${esc(o.slug)}">${formInner}</form>`
     : `<p class="cmt-closed">作者已关闭留言。</p>`
 
   return `<section class="cmt-section${o.guestbook ? ' gb-section' : ''}" id="${o.guestbook ? 'guestbook' : 'comments'}">

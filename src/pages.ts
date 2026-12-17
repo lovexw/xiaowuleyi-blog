@@ -16,7 +16,11 @@ import {
   listCategories,
   listFriendLinks,
   listGuestbookComments,
+  listHomeFeed,
   listOnThisDay,
+  listApprovedPodcastComments,
+  podcastCommentCount,
+  podcastCommentCountMap,
   getWeiboById,
   listPages,
   listPosts,
@@ -72,7 +76,18 @@ import { clampInt, esc, excerpt, siteVisibleCutoff, weiboVisibleCutoff } from '.
 import { analyticsOrigin, breadcrumbJsonLd, contentSignalValue, isSpeculativeRequest, readAiPolicy } from './seo'
 import { needsFontSrc } from './skinpack'
 import { ANNOUNCE_CSS, type AnnounceBar } from './announce'
-import { listPublishedPodcastEpisodes, podcastDescriptionOf, podcastEnabled, podcastTitleOf, podcastView, PODCAST_CSS, PODCAST_PATH } from './podcast'
+import {
+  episodeNoText,
+  getPodcastEpisodeById,
+  listPublishedPodcastEpisodes,
+  podcastDescriptionOf,
+  podcastEnabled,
+  podcastEpisodePath,
+  podcastTitleOf,
+  podcastView,
+  PODCAST_CSS,
+  PODCAST_PATH,
+} from './podcast'
 
 type C = Context<{ Bindings: Env; Variables: { user: SessionUser | null; announce?: AnnounceBar } }>
 
@@ -304,6 +319,9 @@ async function renderList(
   // 历史上的今天在任一窗口开启期间整体隐藏（本质是展示往年内容，与窗口直接冲突）
   const postCutoff = siteVisibleCutoff(settings)
   const weiboCutoff = weiboVisibleCutoff(settings)
+  // 首页文章列表混排播客单集（2026-12 曝光）：只在「无筛选、默认最新排序、未开可见窗口」时启用，
+  // 标签/分类/搜索/其它排序不混入播客（避免 0 阅读单集把榜单搅乱）；可见窗口开启时整卡隐藏（同历史上的今天）
+  const mergePodcast = opts.mode === 'home' && !tag && !q && sort === 'latest' && !postCutoff
 
   // 搜索模式与首页同一套分页：文章走 FTS5（src/fts.ts，短词自动退回 LIKE 同口径），
   // 页码/每页条数由 URL 与 settings.postsPerPage 决定，越界页码在 fts.ts 内部回落到最后一页
@@ -322,7 +340,9 @@ async function renderList(
     // 搜索页的独立页面结果
     pgSearch,
   ] = await Promise.all([
-    opts.mode === 'search' && sq
+    mergePodcast
+      ? listHomeFeed(c.env.DB, { page: pageNum, limit: perPage })
+      : opts.mode === 'search' && sq
       ? searchPosts(c.env.DB, sq, { page: pageNum, perPage, sort: searchSort, afterTs: postCutoff })
       : listPosts(c.env.DB, {
           status: 'published',
@@ -358,25 +378,56 @@ async function renderList(
   ])
   if (opts.mode === 'category' && !category) return renderNotFound(c)
   // 页码跳转可能输入越界，回到最后一页重新取一次（FTS 路径已在 fts.ts 内部夹好，这里只管 LIKE 路径）
-  if (opts.mode !== 'search' && r.page > r.totalPages && r.total > 0) {
-    const fixed = await listPosts(c.env.DB, {
-      status: 'published',
-      tag: opts.mode === 'home' ? tag : undefined,
-      categorySlug: categorySlug || undefined,
-      page: r.totalPages,
-      limit: perPage,
-      sort,
-      seed,
-      afterTs: postCutoff,
-    })
+  if ((mergePodcast || opts.mode !== 'search') && r.page > r.totalPages && r.total > 0) {
+    const fixed = mergePodcast
+      ? await listHomeFeed(c.env.DB, { page: r.totalPages, limit: perPage })
+      : await listPosts(c.env.DB, {
+          status: 'published',
+          tag: opts.mode === 'home' ? tag : undefined,
+          categorySlug: categorySlug || undefined,
+          page: r.totalPages,
+          limit: perPage,
+          sort,
+          seed,
+          afterTs: postCutoff,
+        })
     Object.assign(r, fixed)
   }
 
-  const countMap = await postCommentCountMap(
-    c.env.DB,
-    r.items.map((p) => p.id)
-  )
-  const posts = r.items.map((p) => {
+  // 混排模式下的行带 kind/episode（见 db.listHomeFeed）：文章与播客 id 各自独立编号，计数分两路查
+  const feedRows = r.items as unknown as Array<
+    PostRow & { kind?: 'post' | 'podcast'; episode?: number }
+  >
+  const [countMap, podCountMap] = await Promise.all([
+    postCommentCountMap(
+      c.env.DB,
+      feedRows.filter((p) => p.kind !== 'podcast').map((p) => p.id)
+    ),
+    podcastCommentCountMap(
+      c.env.DB,
+      feedRows.filter((p) => p.kind === 'podcast').map((p) => p.id)
+    ),
+  ])
+  const posts = feedRows.map((p) => {
+    // 播客单集行：链接独立单集页，徽标带期号（EP.01），评论数走播客评论计数（不读文章计数）
+    if (p.kind === 'podcast') {
+      const epNo = episodeNoText(p.episode || 0)
+      return {
+        slug: p.slug,
+        title: p.title,
+        summary: p.summary,
+        cover: p.cover,
+        tags: [] as string[],
+        published_at: p.published_at ?? p.created_at ?? 0,
+        views: 0,
+        likes: 0,
+        pinned: false,
+        commentCount: podCountMap.get(p.id) ?? 0,
+        kind: 'podcast' as const,
+        href: podcastEpisodePath(p.id),
+        badge: epNo ? `播客 · ${epNo}` : '播客',
+      }
+    }
     const view = toHomePost(p, parseTags(p), countMap.get(p.id) ?? 0)
     if (opts.mode !== 'search' || !q) return view
     // 标题和摘要都没提关键词、却是正文命中（只有 FTS 找得到）——摘要位改吐正文里首处命中的片段，
@@ -544,8 +595,8 @@ async function renderList(
     searchWeibo: searchWeiboView,
     // 搜索页补充结果（独立页面 + 标签）：预渲染 HTML，主题侧透传
     searchExtras,
-    // 纯博客模式：历史上的今天只保留文章条目（微博模块已隐藏）
-    onThisDay: mode === 'blog' && otd ? otd.filter((i) => i.kind === 'post') : otd,
+    // 纯博客模式：历史上的今天只保留文章与播客条目（微博模块已隐藏）
+    onThisDay: mode === 'blog' && otd ? otd.filter((i) => i.kind !== 'weibo') : otd,
   })
   // 分类归档页（B23）：meta description 优先用分类描述，面包屑「首页 → 分类」；
   // 搜索页是工具页（noindex）不出结构化数据
@@ -990,6 +1041,100 @@ export async function renderPodcast(c: C): Promise<Response> {
   )
 }
 
+/** 播客单集独立页（/podcast/:id）：单集详情 + 播放器/文字稿 + 评论区（复用 comments 表 podcast_id 归属）。
+ *  未启用栏目 / 草稿 / 不存在一律 404（不透露存在性，同 /podcast 口径）；canonical 自指单集页，
+ *  结构化数据出 PodcastEpisode + 面包屑。评论开关与审核门控同文章页。 */
+export async function renderPodcastEpisode(c: C): Promise<Response> {
+  const settings = await getSettings(c.env.DB)
+  baseHeaders(c, settings)
+  const theme = getTheme(settings.theme)
+  if (!podcastEnabled(settings)) return renderNotFound(c)
+  const idRaw = (c.req.param('id') ?? '').trim()
+  if (!/^[1-9]\d{0,8}$/.test(idRaw)) return renderNotFound(c)
+  const id = Number(idRaw)
+  const row = await getPodcastEpisodeById(c.env.DB, id)
+  if (!row || row.status !== 'published') return renderNotFound(c)
+  const ep = podcastView(row)
+  if (!ep) return renderNotFound(c)
+  const url = new URL(c.req.url)
+  const [categories, tags, pages, comments, count, user] = await Promise.all([
+    navCategories(c),
+    navTags(c),
+    navPages(c),
+    listApprovedPodcastComments(c.env.DB, id),
+    podcastCommentCount(c.env.DB, id),
+    getSessionUser(c.env.DB, c.req.raw),
+  ])
+  const commentsBlock = commentsHtml({
+    comments,
+    slug: '',
+    allowComments: settings.allowComments === '1',
+    count,
+    isAdmin: !!user,
+    adminName: user ? (user.display_name || user.username || '').slice(0, 24) : undefined,
+    adminAvatar: settings.avatarUrl || undefined,
+    tip: settings.moderateComments === '1' && !user ? '提交后审核通过即展示' : undefined,
+    showRegion: settings.showCommentRegion === '1',
+    podcastId: id,
+    title: '单集评论',
+  })
+  const html = theme.podcast({
+    settings,
+    categories,
+    tags,
+    pages,
+    episodes: [ep],
+    single: { episode: ep, commentsHtml: commentsBlock, commentCount: count },
+  })
+  c.header('Cache-Control', 'no-cache')
+  const epPath = podcastEpisodePath(id)
+  const base = siteBase(settings, url.origin)
+  const canonical = `${base}${epPath}`
+  const description = ep.summary || podcastDescriptionOf(settings) || `${podcastTitleOf(settings)} 播客单集`
+  // 结构化数据：PodcastEpisode（Apple/Google 播客富结果）+ 面包屑 首页 → 播客 → 单集
+  const jsonLd = [
+    {
+      '@context': 'https://schema.org',
+      '@type': 'PodcastEpisode',
+      name: ep.title,
+      description,
+      url: canonical,
+      ...(ep.cover ? { image: ep.cover } : {}),
+      ...(ep.published_at ? { datePublished: new Date(ep.published_at).toISOString() } : {}),
+      ...(ep.duration > 0 ? { timeRequired: `PT${Math.floor(ep.duration)}S` } : {}),
+      ...(ep.episode > 0 ? { episodeNumber: ep.episode } : {}),
+      associatedMedia: {
+        '@type': 'MediaObject',
+        contentUrl: ep.audio.startsWith('http') ? ep.audio : `${base}${ep.audio}`,
+        encodingFormat: 'audio/mpeg',
+      },
+      partOfSeries: {
+        '@type': 'PodcastSeries',
+        name: podcastTitleOf(settings),
+        url: `${base}${PODCAST_PATH}`,
+      },
+    },
+    breadcrumbJsonLd([
+      { name: '首页', url: `${base}/` },
+      { name: podcastTitleOf(settings), url: `${base}${PODCAST_PATH}` },
+      { name: ep.title, url: canonical },
+    ]),
+  ]
+  return c.html(
+    page(pageOpts(c, {
+      settings,
+      css: theme.css + PODCAST_CSS,
+      title: ep.title,
+      description,
+      ogImage: ep.cover || undefined,
+      path: epPath,
+      origin: url.origin,
+      jsonLd,
+      body: html,
+    }))
+  )
+}
+
 /** 留言板页（/guestbook）：独立留言墙，留言存进 comments（post_id 与 weibo_id 均为 0） */
 export async function renderGuestbook(c: C): Promise<Response> {
   const settings = await getSettings(c.env.DB)
@@ -1004,7 +1149,7 @@ export async function renderGuestbook(c: C): Promise<Response> {
     // 留言总数独立取：列表 LIMIT 500，超限后 length 会少报。
     // 强制 idx_comments_post 同 listGuestbookComments 口径：规划器会选 weibo_id=0
     // （扫进全部文章评论），强制 post_id=0 前导只扫留言板行
-    c.env.DB.prepare("SELECT COUNT(*) AS n FROM comments INDEXED BY idx_comments_post WHERE post_id = 0 AND weibo_id = 0 AND status = 'approved'").first<{ n: number }>(),
+    c.env.DB.prepare("SELECT COUNT(*) AS n FROM comments INDEXED BY idx_comments_post WHERE post_id = 0 AND weibo_id = 0 AND podcast_id = 0 AND status = 'approved'").first<{ n: number }>(),
   ])
   const html = theme.guestbook({
     settings,

@@ -1,7 +1,7 @@
 import type { SettingsMap } from '../types'
 import type { AboutData, ArchivesData, GuestbookData, HomeData, LinksData, PageData, PodcastData, PostData, WeiboData } from './registry'
 import { assetUrl } from '../assets'
-import { podcastContentHtml, podcastEnabled } from '../podcast'
+import { podcastContentHtml, podcastEnabled, podcastEpisodeContentHtml } from '../podcast'
 import {
   archiveListHtml,
   categoryLink,
@@ -67,9 +67,9 @@ export function home(d: HomeData): string {
   const s = d.settings
   const items = d.posts
     .map(
-      (p) => `<a class="mn-item" href="/post/${esc(p.slug)}">
+      (p) => `<a class="mn-item" href="${p.kind === 'podcast' && p.href ? esc(p.href) : `/post/${esc(p.slug)}`}">
   <div class="mn-item-main">
-    <h2 class="mn-item-title">${markHtml(p.title, d.q)}${p.pinned ? `<sup class="mn-pin">TOP</sup>` : ''}</h2>
+    <h2 class="mn-item-title">${markHtml(p.title, d.q)}${p.badge ? `<sup class="mn-pin mn-pod">${esc(p.badge)}</sup>` : ''}${p.pinned ? `<sup class="mn-pin">TOP</sup>` : ''}</h2>
     <p class="mn-item-abs">${markHtml(p.summary, d.q)}</p>
   </div>
   ${p.cover ? `<div class="mn-thumb"><img src="${esc(p.cover)}" loading="lazy" alt=""></div>` : ''}
@@ -234,6 +234,16 @@ export function links(d: LinksData): string {
 /** 播客页（/podcast）：主体统一由 podcast.ts 的 .pd 组件渲染（.mn-wrap 内主色转黑白） */
 export function podcast(d: PodcastData): string {
   const s = d.settings
+  if (d.single) {
+    const single = d.single
+    return `<div class="mn-wrap">
+  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: 'podcast' })}
+  <header class="mn-header"><a class="mn-logo" href="/">← ${esc(s.siteName)}</a></header>
+  <main>${podcastEpisodeContentHtml({ settings: s, episode: single.episode })}${single.commentsHtml}</main>
+  ${foot(s, FOOT_LINKS.home)}
+  <script src="${esc(assetUrl('/podcast.js'))}" defer></script>
+</div>`
+  }
   return `<div class="mn-wrap">
   ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: 'podcast' })}
   <header class="mn-header"><a class="mn-logo" href="/">← ${esc(s.siteName)}</a></header>

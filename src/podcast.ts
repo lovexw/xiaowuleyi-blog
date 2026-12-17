@@ -31,6 +31,11 @@ export const PODCAST_LIST_LIMIT = 200
 /** 文稿上限（字符数）：12 分钟口播约 3 千字，3 万字够 2 小时长节目 */
 export const PODCAST_TRANSCRIPT_MAX = 30000
 
+/** 单集独立页路径（/podcast/:id）：列表、历史上的今天、RSS item link、首页混排都指向它 */
+export function podcastEpisodePath(id: number): string {
+  return `${PODCAST_PATH}/${Math.max(0, Math.floor(Number(id) || 0))}`
+}
+
 export type PodcastStatus = 'published' | 'draft'
 
 /** 文稿段落：t = 起始秒数（前台点击段落把音频跳到该位置） */
@@ -329,7 +334,7 @@ export function buildPodcastRss(settings: SettingsMap, rows: PodcastRow[], siteU
       const mime = String(r.audio_mime || '').trim() || 'audio/mpeg'
       return `    <item>
       <title>${xmlEsc(r.title)}</title>
-      <link>${xmlEsc(`${base}${PODCAST_PATH}`)}</link>
+      <link>${xmlEsc(`${base}${podcastEpisodePath(r.id)}`)}</link>
       <guid isPermaLink="false">podcast-ep-${r.id}</guid>
       <pubDate>${rfc822(ts)}</pubDate>
       <description>${xmlEsc(r.summary || '')}</description>
@@ -365,6 +370,87 @@ export interface PodcastContentData {
   episodes: PodcastEpisodeView[]
 }
 
+/** 文字稿折叠块（列表与单集页共用）：每段按钮带 data-pd-seek，点击由 public/podcast.js 跳到该秒 */
+function transcriptHtml(ep: PodcastEpisodeView): string {
+  if (!ep.transcript.length) return ''
+  return `
+      <details class="pd-tx">
+        <summary class="pd-tx-sum"><span class="pd-tx-label">文字稿 · ${ep.transcript.length} 段</span><span class="pd-tx-hint">点击段落跳到对应音频</span></summary>
+        <div class="pd-tx-list">${ep.transcript
+          .map(
+            (seg) =>
+              `<button class="pd-tx-seg" type="button" data-pd-seek="${seg.t}" aria-label="从 ${fmtTranscriptStamp(seg.t)} 播放"><span class="pd-tx-time">${fmtTranscriptStamp(seg.t)}</span><span class="pd-tx-text">${esc(seg.text)}</span></button>`
+          )
+          .join('')}</div>
+      </details>`
+}
+
+/** 列表里的单集条目（/podcast 列表与首页混排共用同一套 data-pd-* 标记；首页只出链接不出播放器） */
+function podcastEpisodeRowHtml(ep: PodcastEpisodeView, progCover: string): string {
+  const cover = ep.cover || progCover
+  const no = episodeNoText(ep.episode)
+  const date = fmtDate(ep.published_at).replace(/-/g, '.')
+  const dur = fmtPodcastDuration(ep.duration)
+  const coverHtml = cover
+    ? `<img src="${esc(cover)}" alt="" loading="lazy" decoding="async">`
+    : `<span class="pd-cover-ph" aria-hidden="true">${esc(no || 'EP')}</span>`
+  return `<article class="pd-ep" data-pd-ep data-id="${ep.id}" data-audio="${esc(ep.audio)}" data-title="${esc(ep.title)}" data-cover="${esc(ep.cover || '')}" data-episode="${ep.episode}" data-duration="${ep.duration}" data-date="${esc(date)}">
+  <button class="pd-ep-cover" type="button" data-pd-play aria-label="播放：${esc(ep.title)}">${coverHtml}<span class="pd-ep-play" aria-hidden="true"><i></i></span></button>
+  <div class="pd-ep-main">
+    <div class="pd-ep-top">${no ? `<span class="pd-ep-no">${esc(no)}</span>` : ''}<time class="pd-ep-date">${esc(date)}</time>${dur ? `<span class="pd-ep-dur">${esc(dur)}</span>` : ''}</div>
+    <h2 class="pd-ep-title"><a class="pd-ep-link" href="${esc(podcastEpisodePath(ep.id))}">${esc(ep.title)}</a><button type="button" data-pd-play aria-label="播放：${esc(ep.title)}"><span class="pd-ep-title-ico" aria-hidden="true"></span></button></h2>
+    ${ep.summary ? `<p class="pd-ep-sum">${esc(ep.summary).replace(/\n/g, '<br>')}</p>` : ''}
+    <div class="pd-ep-foot">
+      <button class="pd-ep-btn pd-ep-playbtn" type="button" data-pd-play><span data-pd-play-label>播放</span></button>
+      <a class="pd-ep-btn" href="${esc(podcastEpisodePath(ep.id))}">单集详情</a>
+      <a class="pd-ep-btn" href="${esc(ep.audio)}" download>下载音频</a>
+      <audio class="pd-native" controls preload="none" src="${esc(ep.audio)}"></audio>
+    </div>${transcriptHtml(ep)}
+  </div>
+</article>`
+}
+
+/** 单集独立页主体（/podcast/:id）：封面 / 期号 / 日期 / 时长 / 播放下载 / 文字稿，复用 .pd 结构与播放器脚本 */
+export function podcastEpisodeContentHtml(d: PodcastEpisodeContentData): string {
+  const s = d.settings
+  const ep = d.episode
+  const title = podcastTitleOf(s)
+  const author = podcastAuthorOf(s)
+  const progCover = podcastCoverUrl(s.podcastCover) || podcastCoverUrl(s.avatarUrl)
+  const cover = ep.cover || progCover
+  const no = episodeNoText(ep.episode)
+  const date = fmtDate(ep.published_at).replace(/-/g, '.')
+  const dur = fmtPodcastDuration(ep.duration)
+  const coverHtml = cover
+    ? `<img src="${esc(cover)}" alt="${esc(ep.title)}" loading="eager" decoding="async">`
+    : `<span class="pd-cover-ph" aria-hidden="true">${esc(no || 'EP')}</span>`
+  return `<div class="pd pd-single" data-pd-root data-pd-title="${esc(title)}" data-pd-author="${esc(author)}" data-pd-cover="${esc(progCover)}">
+  <nav class="pd-crumb" aria-label="播客导航">
+    <a href="${PODCAST_PATH}">← ${esc(title)}</a>
+    <a class="pd-crumb-rss" href="${PODCAST_RSS_PATH}">RSS 订阅</a>
+  </nav>
+  <article class="pd-ep pd-ep-single" data-pd-ep data-id="${ep.id}" data-audio="${esc(ep.audio)}" data-title="${esc(ep.title)}" data-cover="${esc(ep.cover || '')}" data-episode="${ep.episode}" data-duration="${ep.duration}" data-date="${esc(date)}">
+    <button class="pd-ep-single-cover" type="button" data-pd-play aria-label="播放：${esc(ep.title)}">${coverHtml}<span class="pd-ep-play" aria-hidden="true"><i></i></span></button>
+    <div class="pd-ep-main">
+      <div class="pd-ep-top">${no ? `<span class="pd-ep-no">${esc(no)}</span>` : ''}<time class="pd-ep-date">${esc(date)}</time>${dur ? `<span class="pd-ep-dur">${esc(dur)}</span>` : ''}</div>
+      <h1 class="pd-ep-single-title">${esc(ep.title)}</h1>
+      ${ep.summary ? `<p class="pd-ep-sum pd-ep-single-sum">${esc(ep.summary).replace(/\n/g, '<br>')}</p>` : ''}
+      <div class="pd-ep-foot">
+        <button class="pd-ep-btn pd-ep-playbtn" type="button" data-pd-play><span data-pd-play-label>播放</span></button>
+        <a class="pd-ep-btn" href="${esc(ep.audio)}" download>下载音频</a>
+        <a class="pd-ep-btn" href="${PODCAST_PATH}">全部单集</a>
+        <audio class="pd-native" controls preload="metadata" src="${esc(ep.audio)}"></audio>
+      </div>${transcriptHtml(ep)}
+    </div>
+  </article>
+</div>`
+}
+
+export interface PodcastEpisodeContentData {
+  settings: SettingsMap
+  episode: PodcastEpisodeView
+}
+
 /** 播客页主体：节目头图 + 单集列表（`<div class="pd">`），主题只负责外层壳与导航页脚。
  *  持久播放条由 public/podcast.js 按 data-pd-* 标记挂载；无 JS 时列表内每个 .pd-native <audio> 仍可播放 */
 export function podcastContentHtml(d: PodcastContentData): string {
@@ -377,42 +463,7 @@ export function podcastContentHtml(d: PodcastContentData): string {
   const heroCover = progCover
     ? `<img src="${esc(progCover)}" alt="${esc(title)}" loading="eager">`
     : `<span class="pd-cover-ph" aria-hidden="true">${esc(title.charAt(0) || '播')}</span>`
-  const rows = episodes
-    .map((ep) => {
-      const cover = ep.cover || progCover
-      const no = episodeNoText(ep.episode)
-      const date = fmtDate(ep.published_at).replace(/-/g, '.')
-      const dur = fmtPodcastDuration(ep.duration)
-      const coverHtml = cover
-        ? `<img src="${esc(cover)}" alt="" loading="lazy" decoding="async">`
-        : `<span class="pd-cover-ph" aria-hidden="true">${esc(no || 'EP')}</span>`
-      const tx = ep.transcript.length
-        ? `
-      <details class="pd-tx">
-        <summary class="pd-tx-sum"><span class="pd-tx-label">文字稿 · ${ep.transcript.length} 段</span><span class="pd-tx-hint">点击段落跳到对应音频</span></summary>
-        <div class="pd-tx-list">${ep.transcript
-          .map(
-            (seg) =>
-              `<button class="pd-tx-seg" type="button" data-pd-seek="${seg.t}" aria-label="从 ${fmtTranscriptStamp(seg.t)} 播放"><span class="pd-tx-time">${fmtTranscriptStamp(seg.t)}</span><span class="pd-tx-text">${esc(seg.text)}</span></button>`
-          )
-          .join('')}</div>
-      </details>`
-        : ''
-      return `<article class="pd-ep" data-pd-ep data-id="${ep.id}" data-audio="${esc(ep.audio)}" data-title="${esc(ep.title)}" data-cover="${esc(ep.cover || '')}" data-episode="${ep.episode}" data-duration="${ep.duration}" data-date="${esc(date)}">
-  <button class="pd-ep-cover" type="button" data-pd-play aria-label="播放：${esc(ep.title)}">${coverHtml}<span class="pd-ep-play" aria-hidden="true"><i></i></span></button>
-  <div class="pd-ep-main">
-    <div class="pd-ep-top">${no ? `<span class="pd-ep-no">${esc(no)}</span>` : ''}<time class="pd-ep-date">${esc(date)}</time>${dur ? `<span class="pd-ep-dur">${esc(dur)}</span>` : ''}</div>
-    <h2 class="pd-ep-title"><button type="button" data-pd-play>${esc(ep.title)}</button></h2>
-    ${ep.summary ? `<p class="pd-ep-sum">${esc(ep.summary).replace(/\n/g, '<br>')}</p>` : ''}
-    <div class="pd-ep-foot">
-      <button class="pd-ep-btn pd-ep-playbtn" type="button" data-pd-play><span data-pd-play-label>播放</span></button>
-      <a class="pd-ep-btn" href="${esc(ep.audio)}" download>下载音频</a>
-      <audio class="pd-native" controls preload="none" src="${esc(ep.audio)}"></audio>
-    </div>${tx}
-  </div>
-</article>`
-    })
-    .join('\n')
+  const rows = episodes.map((ep) => podcastEpisodeRowHtml(ep, progCover)).join('\n')
   const empty = `<div class="pd-empty"><div class="pd-empty-ico" aria-hidden="true">🎙</div><p>还没有发布单集，敬请期待。</p></div>`
   return `<div class="pd" data-pd-root data-pd-title="${esc(title)}" data-pd-author="${esc(author)}" data-pd-cover="${esc(progCover)}">
   <section class="pd-hero">
@@ -498,6 +549,23 @@ export const PODCAST_CSS = `
 .pd-empty{padding:58px 16px;text-align:center;color:var(--pd-sub)}
 .pd-empty-ico{font-size:30px;margin-bottom:10px}
 .pd-empty p{margin:0;font-size:14px}
+/* 单集独立页（/podcast/:id）：面包屑 + 大封面 + 标题，复用列表条目本体与播放器标记 */
+.pd-crumb{display:flex;justify-content:space-between;gap:12px;padding:16px 0 0;font-size:12.5px}
+.pd-crumb a{color:var(--pd-sub);text-decoration:none}
+.pd-crumb a:hover{color:var(--pd-accent)}
+.pd-single .pd-ep-single{flex-direction:column;gap:16px;padding:18px 0;border-bottom:0}
+.pd-ep-single-cover{position:relative;align-self:flex-start;flex:0 0 auto;width:180px;height:180px;border-radius:16px;overflow:hidden;border:0;padding:0;background:var(--pd-soft);cursor:pointer;box-shadow:0 12px 30px rgba(0,0,0,.16)}
+.pd-ep-single-cover img{width:100%;height:100%;object-fit:cover}
+.pd-ep-single-cover .pd-cover-ph{font-size:48px}
+.pd-ep-single-cover:hover .pd-ep-play{opacity:1}
+.pd-ep-single-title{margin:0 0 8px;font-size:23px;line-height:1.35;font-weight:700;word-break:break-word}
+.pd-ep-single-sum{font-size:14.5px;line-height:1.8}
+.pd-ep-title{display:flex;align-items:flex-start;gap:8px}
+.pd-ep-title a{color:inherit;text-decoration:none}
+.pd-ep-title a:hover,.pd-ep.is-current .pd-ep-title a{color:var(--pd-accent)}
+.pd-ep-title button{border:0;padding:0;background:none;cursor:pointer;color:var(--pd-sub);line-height:1.45}
+.pd-ep-title-ico{display:inline-block;width:0;height:0;margin-top:5px;border-style:solid;border-width:5px 0 5px 8px;border-color:transparent transparent transparent currentColor}
+.pd-ep.is-current .pd-ep-title-ico{width:8px;height:10px;border:0;background:var(--pd-accent);box-shadow:none;border-radius:1px}
 /* 持久播放条（public/podcast.js 挂载到 body 上，不在 .pd 内，变量自带） */
 body.pd-has-player{padding-bottom:104px}
 .pd-player{--pd-accent:#b23a29;--pd-line:#e9e3da;--pd-soft:#f3eee7;--pd-ink:#2b2622;--pd-sub:#7a7168;position:fixed;left:0;right:0;bottom:0;z-index:60;padding:10px 14px calc(10px + env(safe-area-inset-bottom));background:rgba(255,255,255,.95);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-top:1px solid var(--pd-line);box-shadow:0 -10px 28px rgba(0,0,0,.1);color:var(--pd-ink)}
@@ -542,6 +610,8 @@ body.pd-has-player{padding-bottom:104px}
   .pd-player-skip{padding:4px 0}
   .pd-player-next{display:none}
   .pd-tx-list{max-height:300px}
+  .pd-ep-single-cover{width:128px;height:128px;border-radius:13px}
+  .pd-ep-single-title{font-size:19px}
   body.pd-has-player{padding-bottom:118px}
 }
 @media print{.pd-player{display:none!important}}

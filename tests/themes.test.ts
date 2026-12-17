@@ -281,6 +281,48 @@ for (const [themeId, theme] of Object.entries(THEMES as Record<string, ThemeModu
     assert.ok(html.includes('data-pd-seek="65"'), '文字稿段落应带可点击跳转时间点')
   })
 
+  test(`${themeId}: podcast 单集独立页（单集详情 + 评论 + 播放器脚本）`, () => {
+    const d = podcastData()
+    const html = theme.podcast({
+      ...d,
+      single: { episode: d.episodes[0], commentsHtml: '<section class="cmt-section" id="comments"></section>', commentCount: 0 },
+    })
+    checkPage(themeId, 'podcast-single', html)
+    assert.ok(html.includes('pd-ep-single'), `${themeId} 单集页应渲染单集详情`)
+    assert.ok(html.includes('data-pd-seek="65"'), '单集页仍带文字稿跳转段落')
+    assert.ok(html.includes('/podcast.xml'), '单集页应有订阅入口')
+    assert.ok(html.includes('cmt-section'), '单集页应渲染评论区')
+    assert.ok(html.includes('/podcast.js'), '单集页应挂播放器脚本')
+  })
+
+  test(`${themeId}: home 播客混排条目按独立页链接并显示徽标`, () => {
+    const d = homeData()
+    const html = theme.home({
+      ...d,
+      posts: [
+        ...d.posts,
+        {
+          slug: '7',
+          title: '播客一条',
+          summary: '单集简介',
+          cover: '',
+          tags: [],
+          published_at: TS,
+          views: 0,
+          likes: 0,
+          pinned: false,
+          commentCount: 1,
+          kind: 'podcast',
+          href: '/podcast/7',
+          badge: '播客 · EP.01',
+        },
+      ],
+    })
+    assert.ok(html.includes('href="/podcast/7"'), `${themeId} 播客混排条目应链到单集页`)
+    assert.ok(html.includes('播客 · EP.01'), '应显示播客徽标')
+    assert.ok(html.includes('播客一条'))
+  })
+
   test(`${themeId}: home 无排行挂件（榜单收敛到 /rank 页，不再占首页卡片位）`, () => {
     const html = theme.home(homeData())
     assert.ok(!html.includes('rk-card'), '首页不渲染排行挂件')
@@ -305,6 +347,7 @@ const cmt = (over: Partial<CommentRow>): CommentRow => ({
   id: 1,
   post_id: 1,
   weibo_id: 0,
+  podcast_id: 0,
   parent_id: 0,
   is_admin: 0,
   nickname: '游客甲',

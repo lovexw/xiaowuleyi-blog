@@ -13,6 +13,7 @@ const row = (over: Partial<Parameters<typeof commentsHtml>[0]['comments'][number
   id: 1,
   post_id: 1,
   weibo_id: 0,
+  podcast_id: 0,
   parent_id: 0,
   is_admin: 0,
   nickname: '小张',

@@ -2,7 +2,7 @@ import type { SettingsMap } from '../types'
 import type { PostSort } from '../db'
 import type { AboutData, ArchivesData, GuestbookData, HomeData, LinksData, PageData, PodcastData, PostData, WeiboData } from './registry'
 import { assetUrl } from '../assets'
-import { podcastContentHtml, podcastEnabled } from '../podcast'
+import { podcastContentHtml, podcastEnabled, podcastEpisodeContentHtml } from '../podcast'
 import {
   archiveListHtml,
   categoryLink,
@@ -125,12 +125,12 @@ export function home(d: HomeData): string {
         ? `<time class="wx-post-date" datetime="${date}">${date.replace(/-/g, '.')}</time>`
         : `<span class="wx-post-date">${fmtDateCN(p.published_at)}</span>`
       const metaHtml =
-        p.pinned || meta.length
-          ? `<p class="wx-post-meta">${p.pinned ? `<b class="wx-pin">置顶</b>` : ''}${
-              meta.length ? `<span>${meta.join(' · ')}</span>` : ''
-            }</p>`
+        p.pinned || p.badge || meta.length
+          ? `<p class="wx-post-meta">${p.badge ? `<b class="wx-pin wx-pod">${esc(p.badge)}</b>` : ''}${
+              p.pinned ? `<b class="wx-pin">置顶</b>` : ''
+            }${meta.length ? `<span>${meta.join(' · ')}</span>` : ''}</p>`
           : ''
-      return `<a class="wx-post" href="/post/${esc(p.slug)}">
+      return `<a class="wx-post" href="${p.kind === 'podcast' && p.href ? esc(p.href) : `/post/${esc(p.slug)}`}">
   ${dateHtml}
   <div class="wx-post-main">
     <h2 class="wx-post-title">${markHtml(p.title, d.q)}</h2>
@@ -348,6 +348,15 @@ export function links(d: LinksData): string {
 /** 播客页（/podcast）：主体统一由 podcast.ts 的 .pd 组件渲染，主题只包壳、导航与页脚 */
 export function podcast(d: PodcastData): string {
   const s = d.settings
+  if (d.single) {
+    const single = d.single
+    return `<div class="wx-page">
+  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: 'podcast' })}
+  <main class="wx-feed wx-pd-page">${podcastEpisodeContentHtml({ settings: s, episode: single.episode })}${single.commentsHtml}</main>
+  ${foot(s, footLinksFor(s).archive)}
+  <script src="${esc(assetUrl('/podcast.js'))}" defer></script>
+</div>`
+  }
   return `<div class="wx-page">
   ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: 'podcast' })}
   ${podcastContentHtml(d)}

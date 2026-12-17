@@ -147,6 +147,8 @@ export interface CommentRow {
   id: number
   post_id: number
   weibo_id: number
+  /** 播客单集评论归属的单集 id（0 = 非播客评论；podcast 评论 post_id/weibo_id 均为 0） */
+  podcast_id: number
   parent_id: number
   is_admin: number
   nickname: string

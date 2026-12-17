@@ -41,7 +41,7 @@ export interface PostPublishedPayload {
 }
 
 export interface CommentCreatedPayload {
-  kind: 'post' | 'weibo' | 'guestbook'
+  kind: 'post' | 'weibo' | 'podcast' | 'guestbook'
   nickname: string
   content: string
   /** 所在文章标题 / 微博摘要，留言板为空 */

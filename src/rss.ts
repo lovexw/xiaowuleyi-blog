@@ -1,6 +1,7 @@
 import type { PostRow, SettingsMap } from './types'
 import { parseTags } from './db'
 import { siteMode } from './render'
+import { podcastEpisodePath } from './podcast'
 import { sanitizeHtml } from './sanitize'
 import { esc, fmtDate, isoDate } from './utils'
 import { cdata, rfc822, xmlEsc } from './xml'
@@ -96,7 +97,8 @@ export function buildSitemap(
   categories: { slug: string; name: string; lastmod?: string }[] = [],
   pages: { slug: string; updated_at: number }[] = [],
   weiboLastmod?: number,
-  podcastLastmod?: number
+  podcastLastmod?: number,
+  podcastEpisodes: { id: number; updated_at: number }[] = []
 ): string {
   const latestPostAt = posts[0]?.updated_at || 0
   const aboutPage = pages.find((p) => p.slug === 'about')
@@ -108,6 +110,11 @@ export function buildSitemap(
     ...(siteMode(settings) === 'blog' ? [] : [{ loc: `${siteUrl}/weibo`, lastmod: weiboLastmod ? fmtDate(weiboLastmod) : '' }]),
     // 播客栏目（/podcast）：只收已发布单集的最新时间；未启用 / 无单集传 0 不收录
     ...(podcastLastmod ? [{ loc: `${siteUrl}/podcast`, lastmod: fmtDate(podcastLastmod) }] : []),
+    // 播客单集独立页（/podcast/:id，2026-12）：每期有独立正文（简介+文字稿+评论），值得收录
+    ...podcastEpisodes.map((e) => ({
+      loc: `${siteUrl}${podcastEpisodePath(e.id)}`,
+      lastmod: fmtDate(e.updated_at),
+    })),
     // 独立页面（/page/:slug）：slug 做百分号编码（中文 slug 是非 ASCII IRI）；about 走专属短链 /about
     ...pages
       .filter((p) => p.slug !== 'about')

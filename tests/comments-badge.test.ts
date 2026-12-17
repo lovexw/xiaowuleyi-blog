@@ -9,6 +9,7 @@ const row = (over: Partial<Parameters<typeof commentsHtml>[0]['comments'][number
   id: 1,
   post_id: 1,
   weibo_id: 0,
+  podcast_id: 0,
   parent_id: 0,
   is_admin: 0,
   nickname: '小张',
@@ -49,4 +50,10 @@ test('site.js 删除键接线：双前缀选择器 + 后台评论端点 + 微博
     const css = readFileSync(new URL(`../src/themes/${theme}.css`, import.meta.url), 'utf8')
     assert.ok(css.includes('.cmt-del-btn, .wb-cmt-del-btn'), theme + '.css 缺删除键样式')
   }
+})
+
+test('commentsHtml：podcastId 模式表单带 data-podcast-id（site.js 提交到单集评论端点）', () => {
+  const html = commentsHtml({ comments: [row()], slug: '', allowComments: true, count: 1, podcastId: 9 })
+  assert.ok(html.includes('data-podcast-id="9"'))
+  assert.ok(!html.includes('data-slug='))
 })

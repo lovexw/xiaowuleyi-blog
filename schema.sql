@@ -59,8 +59,9 @@ CREATE INDEX IF NOT EXISTS idx_posts_chrono ON posts (status, COALESCE(published
 
 CREATE TABLE IF NOT EXISTS comments (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  post_id    INTEGER NOT NULL,            -- 文章评论；微博评论固定为 0
-  weibo_id   INTEGER NOT NULL DEFAULT 0,  -- 微博评论；文章评论固定为 0
+  post_id    INTEGER NOT NULL,            -- 文章评论；微博/播客/留言板评论固定为 0
+  weibo_id   INTEGER NOT NULL DEFAULT 0,  -- 微博评论；文章/播客/留言板评论固定为 0
+  podcast_id INTEGER NOT NULL DEFAULT 0,  -- 播客单集评论；其余三类评论固定为 0
   parent_id  INTEGER NOT NULL DEFAULT 0,  -- 楼中楼：父评论 id，0 = 顶层（作者回复用）
   is_admin   INTEGER NOT NULL DEFAULT 0,  -- 1 = 作者（管理员）发言，前台加徽标
   nickname   TEXT    NOT NULL,
