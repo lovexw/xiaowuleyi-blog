@@ -412,8 +412,10 @@ app.get('/images/*', async (c) => {
   if (!key.startsWith('u/') && !key.startsWith('og/')) return c.text('Not found', 404)
   // 图床边缘缓存（src/pagecache.ts imageCacheMatch）：键内容寻址（saveUpload 时间戳+随机数，
   // 同键永不覆盖），colo 副本命中直接返回，省一次 Worker→R2 的跨境回源；404 不缓存，
-  // If-None-Match 复验也先在边缘层做
-  const hit = await imageCacheMatch(c.req.raw)
+  // If-None-Match 复验也先在边缘层做。
+  // Range 请求不走这份整份副本：它按 key 取（不带区间），命中会把 200 整份回给 seek 请求
+  const rangeHeader = c.req.header('Range')
+  const hit = rangeHeader ? null : await imageCacheMatch(c.req.raw)
   if (hit) return hit
   let obj = await c.env.IMAGES.get(key)
   let fellBack = false
@@ -444,7 +446,6 @@ app.get('/images/*', async (c) => {
   // （isImageStorable 只收 200），切片副本不会顶掉整份 immutable 副本；Accept-Ranges 全量声明。
   const size = Number(obj.size) || 0
   let range: { start: number; end: number } | null = null
-  const rangeHeader = c.req.header('Range')
   if (rangeHeader) {
     const parsed = parseRangeHeader(rangeHeader, size)
     if (parsed === 'unsatisfiable') {
@@ -485,7 +486,13 @@ app.get('/images/*', async (c) => {
   }
   headers.set('ETag', obj.httpEtag)
   headers.set('Accept-Ranges', 'bytes')
-  if (!headers.has('Cache-Control')) headers.set('Cache-Control', cacheControl)
+  // 音频响应不让 CDN 缓存：Cloudflare 在「允许缓存」的请求未命中缓存时，回源会剥掉 Range 头、
+  // 拉整份 200 存副本——`<audio>` 开播发的 range=bytes=0- 收到 200 整份后浏览器就判定源站
+  // 不支持分段，拖动进度条与文字稿点段跳转全失效（线上实测）。private 让 CDN 直接回源、Range
+  // 原样透传；整份 200 的热请求仍由源站进程内图床缓存兜住
+  const finalType = headers.get('Content-Type') || ''
+  if (finalType.startsWith('audio/')) headers.set('Cache-Control', 'private, max-age=0')
+  else if (!headers.has('Cache-Control')) headers.set('Cache-Control', cacheControl)
   // 禁止浏览器嗅探内容类型：图床里只允许真正的图片被当图片渲染
   headers.set('X-Content-Type-Options', 'nosniff')
   if (range) {
