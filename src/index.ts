@@ -415,6 +415,8 @@ app.get('/images/*', async (c) => {
   // If-None-Match 复验也先在边缘层做。
   // Range 请求不走这份整份副本：它按 key 取（不带区间），命中会把 200 整份回给 seek 请求
   const rangeHeader = c.req.header('Range')
+  // TEMP-DEBUG: 诊断 Range 是否到达源站（?__dbg=1 才输出）
+  if (c.req.query('__dbg') === '1') c.header('X-Dbg-Range', rangeHeader || 'none')
   const hit = rangeHeader ? null : await imageCacheMatch(c.req.raw)
   if (hit) return hit
   let obj = await c.env.IMAGES.get(key)
@@ -499,6 +501,7 @@ app.get('/images/*', async (c) => {
     headers.set('Content-Range', `bytes ${range.start}-${range.end}/${size}`)
     headers.set('Content-Length', String(range.end - range.start + 1))
   }
+  if (c.req.query('__dbg') === '1') headers.set('X-Dbg-Range', rangeHeader || 'none')
   const res = new Response(body, { status, headers })
   // 回退响应不进边缘图片缓存：它是「变体还没生成」的临时态，缓存下来会顶掉后续的真变体
   if (!fellBack) imageCachePut(c.req.raw, res, c.executionCtx)
