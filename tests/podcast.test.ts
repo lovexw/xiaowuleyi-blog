@@ -4,9 +4,12 @@ import { readFileSync } from 'node:fs'
 import {
   buildPodcastRss,
   episodeNoText,
+  podcastContentHtml,
   fmtPodcastDuration,
   fmtPodcastRssDuration,
+  fmtTranscriptStamp,
   parsePodcastEpisodePayload,
+  parsePodcastTranscript,
   podcastAudioUrl,
   podcastCoverUrl,
   podcastEnabled,
@@ -45,6 +48,7 @@ const row = (over: Partial<PodcastRow> = {}): PodcastRow => ({
   audio_size: 123456,
   audio_mime: 'audio/mpeg',
   duration: 125,
+  transcript: '',
   cover: '/images/u/202601/ep1.jpg',
   status: 'published',
   published_at: 1_700_000_000_000,
@@ -111,6 +115,7 @@ test('parsePodcastEpisodePayload：标题必填、发布态必须有音频、草
     audio: '/images/u/a.mp3',
     cover: '',
     duration: 61,
+    transcript: '[0:00] 开场\r\n[0:42] 第一段',
     status: 'published',
   })
   assert.equal(ok.ok, true)
@@ -119,6 +124,7 @@ test('parsePodcastEpisodePayload：标题必填、发布态必须有音频、草
     assert.equal(ok.value.episode, 3)
     assert.equal(ok.value.summary, 'a\nb')
     assert.equal(ok.value.duration, 61)
+    assert.equal(ok.value.transcript, '[0:00] 开场\n[0:42] 第一段')
     assert.equal(ok.value.status, 'published')
   }
   assert.equal(parsePodcastEpisodePayload(null).ok, false)
@@ -138,7 +144,68 @@ test('parsePodcastEpisodePayload：标题必填、发布态必须有音频、草
   if (clamped.ok) {
     assert.equal(clamped.value.episode, 9999)
     assert.equal(clamped.value.duration, 0)
+    assert.equal(clamped.value.transcript, '')
   }
+  const tooLong = parsePodcastEpisodePayload({ title: '长文稿', transcript: '字'.repeat(30001), status: 'draft' })
+  assert.equal(tooLong.ok, false)
+})
+
+test('parsePodcastTranscript：[mm:ss] / [h:mm:ss] 开段，散行并入上段，空段丢弃、越界时间戳当正文', () => {
+  const segs = parsePodcastTranscript(
+    [
+      '开场前的散句',
+      '[0:00] 大家好，欢迎收听',
+      '第二行仍在同一段',
+      '',
+      '[0:42] 今天聊量子威胁与比特币',
+      '[1:02:03] 一个多小时的段落',
+      '  续行  ',
+      '[1:75] 秒数越界不算标记，按正文并入上一段',
+      '[2:00]',
+      '只有时间戳的行开新段，正文在下一行',
+      '[2:05]',
+    ].join('\r\n')
+  )
+  assert.deepEqual(segs, [
+    { t: 0, text: '开场前的散句' },
+    { t: 0, text: '大家好，欢迎收听\n第二行仍在同一段' },
+    { t: 42, text: '今天聊量子威胁与比特币' },
+    { t: 3723, text: '一个多小时的段落\n续行\n[1:75] 秒数越界不算标记，按正文并入上一段' },
+    { t: 120, text: '只有时间戳的行开新段，正文在下一行' },
+  ])
+  assert.deepEqual(parsePodcastTranscript(''), [])
+  assert.deepEqual(parsePodcastTranscript('  \n\n'), [])
+  // 无任何时间戳：整篇按 0 秒一段
+  assert.deepEqual(parsePodcastTranscript('第一行\n第二行'), [{ t: 0, text: '第一行\n第二行' }])
+  // 时间戳封顶（超长秒数不越界）
+  assert.equal(parsePodcastTranscript('[99999:59] 很后面')[0].t, 359999)
+})
+
+test('fmtTranscriptStamp：0 秒显示 0:00，其余同 fmtPodcastDuration', () => {
+  assert.equal(fmtTranscriptStamp(0), '0:00')
+  assert.equal(fmtTranscriptStamp(42), '0:42')
+  assert.equal(fmtTranscriptStamp(3725), '1:02:05')
+})
+
+test('podcastContentHtml：有文稿才渲染文字稿折叠块，段落带 data-pd-seek 与转义后的正文', () => {
+  const d = {
+    settings: baseSettings,
+    episodes: [
+      podcastView(row({ transcript: '[0:00] 开场 <b> & 欢迎\n[1:05] 第二段' }))!,
+      podcastView(row({ id: 8, title: '无文稿', transcript: '' }))!,
+    ],
+  }
+  const html = podcastContentHtml(d)
+  assert.ok(html.includes('class="pd-tx"'))
+  assert.ok(html.includes('文字稿 · 2 段'))
+  assert.ok(html.includes('data-pd-seek="0"'))
+  assert.ok(html.includes('data-pd-seek="65"'))
+  assert.ok(html.includes('开场 &lt;b&gt; &amp; 欢迎'))
+  assert.ok(html.includes('<span class="pd-tx-time">1:05</span>'))
+  // 只有一篇有文稿：折叠块只出现一次
+  assert.equal(html.split('class="pd-tx"').length - 1, 1)
+  // 无文稿稿件的视图 transcript 为空数组
+  assert.deepEqual(d.episodes[1].transcript, [])
 })
 
 test('podcastView：音频无效的行返回 null（不进前台列表），有效行补默认日期', () => {
@@ -148,6 +215,9 @@ test('podcastView：音频无效的行返回 null（不进前台列表），有�
   assert.equal(v!.audio, '/images/u/202601/ep1.mp3')
   assert.equal(v!.cover, '')
   assert.equal(v!.published_at, 1_700_000_000_000)
+  assert.deepEqual(v!.transcript, [])
+  const withTx = podcastView(row({ transcript: '[0:10] 大家好' }))
+  assert.deepEqual(withTx!.transcript, [{ t: 10, text: '大家好' }])
 })
 
 /* ---------------- 音频魔数识别与 Range 解析 ---------------- */
@@ -275,7 +345,10 @@ test('schema 登记：schema.sql 与 db.ts 增量表都有 podcast_episodes 与 
   for (const src of [schema, dbSrc]) {
     assert.ok(src.includes('CREATE TABLE IF NOT EXISTS podcast_episodes'))
     assert.ok(src.includes('CREATE INDEX IF NOT EXISTS idx_podcast_feed'))
+    // 文字稿列：新库建表与老库 ALTER 都要有（三处口径同步：schema.sql / SCHEMA_TABLES / SCHEMA_COLUMNS）
+    assert.ok(src.includes('transcript'))
   }
+  assert.ok(dbSrc.includes("ALTER TABLE podcast_episodes ADD COLUMN transcript TEXT NOT NULL DEFAULT ''"))
   assert.ok(schema.includes('podcast_episodes'))
   const keys = ['podcastEnabled', 'podcastTitle', 'podcastDescription', 'podcastAuthor', 'podcastCover', 'podcastCategory']
   for (const k of keys) assert.ok(k in DEFAULT_SETTINGS, `DEFAULT_SETTINGS 缺 ${k}`)

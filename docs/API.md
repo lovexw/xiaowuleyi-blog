@@ -260,16 +260,17 @@ AI 可获取面（`src/llms.ts`，`text/plain; charset=utf-8`，`public, max-age
 | GET | `/api/admin/podcast` | 单集列表（含草稿，附 `now`、`program` 节目级 6 键与 `enabled`） |
 | POST | `/api/admin/podcast/audio` | multipart 上传音频（字段 `file`），限 MP3 / M4A / AAC / OGG / WAV / FLAC，≤ 40MB，只认文件魔数；返回 `{url, key, mime, size, ext}` |
 | POST | `/api/admin/podcast` | 新建单集（发布态必须有音频；首次发布自动启用栏目） |
-| PUT | `/api/admin/podcast/:id` | 编辑单集（整体覆盖；缺省 `audio` / `cover` 时沿用原值） |
+| PUT | `/api/admin/podcast/:id` | 编辑单集（整体覆盖；缺省 `audio` / `cover` / `transcript` 时沿用原值） |
 | POST | `/api/admin/podcast/:id/status` | Body `{status: "published"\|"draft"}`，发布 / 转草稿 |
 | DELETE | `/api/admin/podcast/:id` | 删除（不删图床文件，孤儿媒体由媒体体检清理） |
 
 ```json
 { "title": "第一期", "episode": 1, "summary": "简介", "audio": "/images/u/202601/xxx.mp3",
-  "cover": "/images/u/202601/xxx.jpg", "duration": 125, "status": "published", "published_at": 0 }
+  "cover": "/images/u/202601/xxx.jpg", "duration": 125, "transcript": "[0:00] 开场白\n[0:42] 第一段",
+  "status": "published", "published_at": 0 }
 ```
 
-`title` ≤ 60 字；`summary` ≤ 2000 字（纯文本，换行保留）；`audio` 只收站内 `/images/` 地址（先经上传端点拿到），`cover` 收站内 `/images/` 或 `http(s)`；`episode` 0-9999（0 = 不编号），`duration` 0-359999 秒；`status=published` 必须带音频。`audio_size` / `audio_mime` 由服务端回查 uploads 登记落库，不信客户端；RSS 的 `enclosure` 用这两个值。节目级设置（`podcastEnabled` 三态 `'' | '1' | '0'`、`podcastTitle`、`podcastDescription`、`podcastAuthor`、`podcastCover`、`podcastCategory`）走 `PUT /api/admin/settings`。公开面：`/podcast`（栏目未启用 404）、`/podcast.xml`（iTunes RSS，未启用 404）、`/images/*` 支持单段 Range（206 / 416，音频续播拖动进度）。
+`title` ≤ 60 字；`summary` ≤ 2000 字（纯文本，换行保留）；`audio` 只收站内 `/images/` 地址（先经上传端点拿到），`cover` 收站内 `/images/` 或 `http(s)`；`episode` 0-9999（0 = 不编号），`duration` 0-359999 秒；`transcript` ≤ 30000 字（纯文本，每段行首 `[mm:ss]` 或 `[h:mm:ss]` 标记起始秒数，散行并入上一段；前台点击段落把音频跳到该秒，无时间戳则整篇按 0 秒一段）；`status=published` 必须带音频。`audio_size` / `audio_mime` 由服务端回查 uploads 登记落库，不信客户端；RSS 的 `enclosure` 用这两个值。节目级设置（`podcastEnabled` 三态 `'' | '1' | '0'`、`podcastTitle`、`podcastDescription`、`podcastAuthor`、`podcastCover`、`podcastCategory`）走 `PUT /api/admin/settings`。公开面：`/podcast`（栏目未启用 404）、`/podcast.xml`（iTunes RSS，未启用 404）、`/images/*` 支持单段 Range（206 / 416，音频续播拖动进度）。
 
 ### 分类
 | 方法 | 路径 | 说明 |

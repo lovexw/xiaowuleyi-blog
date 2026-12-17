@@ -1436,9 +1436,9 @@ api.post('/admin/podcast', async (c) => {
   const meta = v.audio ? await podcastAudioMeta(c.env.DB, v.audio) : { size: 0, mime: '' }
   const publishedAt = v.status === 'published' ? v.published_at || now : v.published_at || null
   const res = await c.env.DB.prepare(
-    'INSERT INTO podcast_episodes (title, episode, summary, audio, audio_size, audio_mime, duration, cover, status, published_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    'INSERT INTO podcast_episodes (title, episode, summary, audio, audio_size, audio_mime, duration, transcript, cover, status, published_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   )
-    .bind(v.title, v.episode, v.summary, v.audio, meta.size, meta.mime, v.duration, v.cover, v.status, publishedAt, now, now)
+    .bind(v.title, v.episode, v.summary, v.audio, meta.size, meta.mime, v.duration, v.transcript, v.cover, v.status, publishedAt, now, now)
     .run()
   c.executionCtx.waitUntil(purgePageCache(c.env.DB))
   return c.json({ ok: true, episode: await getPodcastEpisodeById(c.env.DB, Number(res.meta.last_row_id)) })
@@ -1455,6 +1455,8 @@ api.put('/admin/podcast/:id', async (c) => {
   const payload: Record<string, unknown> = { ...(raw as Record<string, unknown>) }
   if (payload.audio === undefined) payload.audio = existing.audio
   if (payload.cover === undefined) payload.cover = existing.cover
+  // 文稿同理：只改标题/发布态的调用方（如 AI 助手/脚本）缺省该字段时保留原文稿
+  if (payload.transcript === undefined) payload.transcript = existing.transcript
   const p = parsePodcastEpisodePayload(payload)
   if (!p.ok) return jsonError(p.error)
   const v = p.value
@@ -1464,9 +1466,9 @@ api.put('/admin/podcast/:id', async (c) => {
   const settings = await getSettings(c.env.DB)
   if (v.status === 'published' && !settings.podcastEnabled) await saveSettings(c.env.DB, { podcastEnabled: '1' })
   await c.env.DB.prepare(
-    'UPDATE podcast_episodes SET title = ?, episode = ?, summary = ?, audio = ?, audio_size = ?, audio_mime = ?, duration = ?, cover = ?, status = ?, published_at = ?, updated_at = ? WHERE id = ?'
+    'UPDATE podcast_episodes SET title = ?, episode = ?, summary = ?, audio = ?, audio_size = ?, audio_mime = ?, duration = ?, transcript = ?, cover = ?, status = ?, published_at = ?, updated_at = ? WHERE id = ?'
   )
-    .bind(v.title, v.episode, v.summary, v.audio, meta.size, meta.mime, v.duration, v.cover, v.status, publishedAt, now, id)
+    .bind(v.title, v.episode, v.summary, v.audio, meta.size, meta.mime, v.duration, v.transcript, v.cover, v.status, publishedAt, now, id)
     .run()
   c.executionCtx.waitUntil(purgePageCache(c.env.DB))
   return c.json({ ok: true, episode: await getPodcastEpisodeById(c.env.DB, id) })

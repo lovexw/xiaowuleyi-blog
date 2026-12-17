@@ -28,8 +28,16 @@ export const PODCAST_AUTHOR_MAX = 60
 export const PODCAST_EPISODE_MAX = 9999
 export const PODCAST_DURATION_MAX = 359999
 export const PODCAST_LIST_LIMIT = 200
+/** 文稿上限（字符数）：12 分钟口播约 3 千字，3 万字够 2 小时长节目 */
+export const PODCAST_TRANSCRIPT_MAX = 30000
 
 export type PodcastStatus = 'published' | 'draft'
+
+/** 文稿段落：t = 起始秒数（前台点击段落把音频跳到该位置） */
+export interface PodcastTranscriptSegment {
+  t: number
+  text: string
+}
 
 export interface PodcastRow {
   id: number
@@ -40,6 +48,7 @@ export interface PodcastRow {
   audio_size: number
   audio_mime: string
   duration: number
+  transcript: string
   cover: string
   status: string
   published_at: number | null
@@ -57,6 +66,7 @@ export interface PodcastEpisodeView {
   duration: number
   cover: string
   published_at: number
+  transcript: PodcastTranscriptSegment[]
 }
 
 export interface PodcastInput {
@@ -66,6 +76,7 @@ export interface PodcastInput {
   audio: string
   cover: string
   duration: number
+  transcript: string
   status: PodcastStatus
   /** 0 = 未指定（发布时用当前时间 / 更新时沿用旧值） */
   published_at: number
@@ -142,6 +153,57 @@ export function episodeNoText(episode: number): string {
   return `EP.${String(n).padStart(2, '0')}`
 }
 
+/* ---------------- 文字稿（[mm:ss] / [h:mm:ss] 段首标记，前台点击段落跳音频） ---------------- */
+
+const TX_HMS_RE = /^\[(\d{1,2}):(\d{1,2}):(\d{1,2})\]\s*(.*)$/
+const TX_MS_RE = /^\[(\d{1,5}):(\d{1,2})\]\s*(.*)$/
+
+/** 解析文稿纯文本 → 段落数组（带起始秒数）。
+ *  - 行首 `[mm:ss]` / `[h:mm:ss]` 开新段；无标记的行并入上一段（段内换行保留）；首段前的散行按 0 秒起段
+ *  - 秒/分越界（如 `[1:75]`）不当标记、按正文处理；空段丢弃；时间戳封顶 PODCAST_DURATION_MAX
+ *  纯函数、无副作用，写库与渲染各调一次（不存解析结果，口径单点） */
+export function parsePodcastTranscript(raw: string): PodcastTranscriptSegment[] {
+  const src = String(raw || '').replace(/\r\n?/g, '\n')
+  if (!src.trim()) return []
+  const out: PodcastTranscriptSegment[] = []
+  const append = (text: string) => {
+    if (!out.length) {
+      out.push({ t: 0, text })
+      return
+    }
+    const last = out[out.length - 1]
+    last.text = last.text ? `${last.text}\n${text}` : text
+  }
+  for (const rawLine of src.split('\n')) {
+    const line = rawLine.trim()
+    if (!line) continue
+    let t = -1
+    let rest = ''
+    const hms = TX_HMS_RE.exec(line)
+    if (hms && Number(hms[2]) < 60 && Number(hms[3]) < 60) {
+      t = Number(hms[1]) * 3600 + Number(hms[2]) * 60 + Number(hms[3])
+      rest = hms[4].trim()
+    } else {
+      const ms = TX_MS_RE.exec(line)
+      if (ms && Number(ms[2]) < 60) {
+        t = Number(ms[1]) * 60 + Number(ms[2])
+        rest = ms[3].trim()
+      }
+    }
+    if (t >= 0) {
+      out.push({ t: Math.min(PODCAST_DURATION_MAX, t), text: rest })
+      continue
+    }
+    append(line)
+  }
+  return out.filter((s) => s.text)
+}
+
+/** 段落起始时间显示：0 秒也显示 0:00（fmtPodcastDuration 对 0 返回空串） */
+export function fmtTranscriptStamp(sec: number): string {
+  return fmtPodcastDuration(sec) || '0:00'
+}
+
 /** 时间戳白名单：0 / 非法返回 0，正值封顶 2100 年 */
 function tsOf(v: unknown): number {
   const n = Number(v)
@@ -170,6 +232,8 @@ export function parsePodcastEpisodePayload(raw: unknown): { ok: true; value: Pod
   const coverRaw = String(b.cover ?? '').trim()
   const cover = podcastCoverUrl(coverRaw)
   if (coverRaw && !cover) return { ok: false, error: '封面地址无效：请上传图片或填写 http(s) 地址' }
+  const rawTx = String(b.transcript ?? '').replace(/\r\n?/g, '\n').trim()
+  if (Array.from(rawTx).length > PODCAST_TRANSCRIPT_MAX) return { ok: false, error: `文稿最多 ${PODCAST_TRANSCRIPT_MAX} 字` }
   const status = podcastStatus(b.status)
   if (status === 'published' && !audio) return { ok: false, error: '发布单集前需要先上传音频' }
   return {
@@ -181,6 +245,7 @@ export function parsePodcastEpisodePayload(raw: unknown): { ok: true; value: Pod
       audio,
       cover,
       duration: clampInt(b.duration, 0, PODCAST_DURATION_MAX, 0),
+      transcript: rawTx,
       status,
       published_at: tsOf(b.published_at),
     },
@@ -200,12 +265,13 @@ export function podcastView(row: PodcastRow): PodcastEpisodeView | null {
     duration: Number(row.duration) || 0,
     cover: podcastCoverUrl(row.cover),
     published_at: Number(row.published_at) || Number(row.created_at) || 0,
+    transcript: parsePodcastTranscript(row.transcript || ''),
   }
 }
 
 /* ---------------- 数据库 ---------------- */
 
-const COLS = 'id, title, episode, summary, audio, audio_size, audio_mime, duration, cover, status, published_at, created_at, updated_at'
+const COLS = 'id, title, episode, summary, audio, audio_size, audio_mime, duration, transcript, cover, status, published_at, created_at, updated_at'
 
 export async function listPublishedPodcastEpisodes(db: SqlDb): Promise<PodcastRow[]> {
   const { results } = await db
@@ -320,6 +386,18 @@ export function podcastContentHtml(d: PodcastContentData): string {
       const coverHtml = cover
         ? `<img src="${esc(cover)}" alt="" loading="lazy" decoding="async">`
         : `<span class="pd-cover-ph" aria-hidden="true">${esc(no || 'EP')}</span>`
+      const tx = ep.transcript.length
+        ? `
+      <details class="pd-tx">
+        <summary class="pd-tx-sum"><span class="pd-tx-label">文字稿 · ${ep.transcript.length} 段</span><span class="pd-tx-hint">点击段落跳到对应音频</span></summary>
+        <div class="pd-tx-list">${ep.transcript
+          .map(
+            (seg) =>
+              `<button class="pd-tx-seg" type="button" data-pd-seek="${seg.t}" aria-label="从 ${fmtTranscriptStamp(seg.t)} 播放"><span class="pd-tx-time">${fmtTranscriptStamp(seg.t)}</span><span class="pd-tx-text">${esc(seg.text)}</span></button>`
+          )
+          .join('')}</div>
+      </details>`
+        : ''
       return `<article class="pd-ep" data-pd-ep data-id="${ep.id}" data-audio="${esc(ep.audio)}" data-title="${esc(ep.title)}" data-cover="${esc(ep.cover || '')}" data-episode="${ep.episode}" data-duration="${ep.duration}" data-date="${esc(date)}">
   <button class="pd-ep-cover" type="button" data-pd-play aria-label="播放：${esc(ep.title)}">${coverHtml}<span class="pd-ep-play" aria-hidden="true"><i></i></span></button>
   <div class="pd-ep-main">
@@ -330,7 +408,7 @@ export function podcastContentHtml(d: PodcastContentData): string {
       <button class="pd-ep-btn pd-ep-playbtn" type="button" data-pd-play><span data-pd-play-label>播放</span></button>
       <a class="pd-ep-btn" href="${esc(ep.audio)}" download>下载音频</a>
       <audio class="pd-native" controls preload="none" src="${esc(ep.audio)}"></audio>
-    </div>
+    </div>${tx}
   </div>
 </article>`
     })
@@ -394,6 +472,22 @@ export const PODCAST_CSS = `
 .pd-ep.is-current .pd-ep-title button{color:var(--pd-accent)}
 .pd-ep-sum{margin:0 0 10px;font-size:13.5px;line-height:1.7;color:var(--pd-sub);word-break:break-word}
 .pd-ep-foot{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.pd-tx{margin-top:10px;border:1px solid var(--pd-line);border-radius:10px;background:var(--pd-card)}
+.pd-tx-sum{display:flex;align-items:center;gap:8px;padding:8px 12px;font-size:12.5px;line-height:1.5;color:var(--pd-ink);cursor:pointer;list-style:none;user-select:none;-webkit-user-select:none}
+.pd-tx-sum::-webkit-details-marker{display:none}
+.pd-tx-sum::before{content:'▸';flex:0 0 auto;font-size:11px;color:var(--pd-accent);transition:transform .15s}
+.pd-tx[open] .pd-tx-sum::before{transform:rotate(90deg)}
+.pd-tx-list{max-height:360px;overflow:auto;padding:4px 6px 8px;border-top:1px solid var(--pd-line)}
+.pd-tx-label{font-weight:600}
+.pd-tx-hint{font-size:11.5px;color:var(--pd-sub)}
+.pd-tx-sum:hover .pd-tx-label{color:var(--pd-accent)}
+.pd .pd-tx-seg{display:flex;align-items:flex-start;gap:10px;width:100%;padding:7px 8px;border:0;border-radius:8px;background:transparent;text-align:left;cursor:pointer;font-size:13.5px;line-height:1.8;color:var(--pd-ink);transition:background .12s}
+.pd .pd-tx-seg:hover{background:var(--pd-soft)}
+.pd .pd-tx-seg.is-active{background:var(--pd-soft)}
+.pd .pd-tx-seg.is-active .pd-tx-time{color:#fff;background:var(--pd-accent)}
+.pd .pd-tx-seg.is-active .pd-tx-text{color:var(--pd-accent)}
+.pd .pd-tx-time{flex:0 0 auto;min-width:38px;margin-top:3px;padding:0 4px;border-radius:4px;font-size:11px;line-height:1.6;text-align:center;font-variant-numeric:tabular-nums;color:var(--pd-accent);background:var(--pd-soft)}
+.pd .pd-tx-text{min-width:0;flex:1 1 auto;white-space:pre-line;word-break:break-word}
 .pd-ep-btn{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border-radius:999px;border:1px solid var(--pd-line);background:var(--pd-card);font-size:12.5px;line-height:1.5;text-decoration:none;cursor:pointer;color:var(--pd-ink);transition:border-color .15s,color .15s}
 .pd-ep-btn:hover{border-color:var(--pd-accent);color:var(--pd-accent)}
 .pd-ep-playbtn{display:none;border-color:var(--pd-accent);background:var(--pd-accent);color:#fff}
@@ -447,6 +541,7 @@ body.pd-has-player{padding-bottom:104px}
   .pd-player-ctl{gap:6px}
   .pd-player-skip{padding:4px 0}
   .pd-player-next{display:none}
+  .pd-tx-list{max-height:300px}
   body.pd-has-player{padding-bottom:118px}
 }
 @media print{.pd-player{display:none!important}}

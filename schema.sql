@@ -213,6 +213,7 @@ CREATE TABLE IF NOT EXISTS podcast_episodes (
   audio_size   INTEGER NOT NULL DEFAULT 0,       -- 音频字节数（RSS enclosure length 必填）
   audio_mime   TEXT    NOT NULL DEFAULT '',      -- audio/mpeg 等（RSS enclosure type）
   duration     INTEGER NOT NULL DEFAULT 0,       -- 时长（秒，0 = 未识别）
+  transcript   TEXT    NOT NULL DEFAULT '',      -- 文字稿（每段 [mm:ss] / [h:mm:ss] 开头，前台点击段落跳音频）
   cover        TEXT    NOT NULL DEFAULT '',      -- 单集封面（空 = 用节目封面）
   status       TEXT    NOT NULL DEFAULT 'draft', -- published | draft
   published_at INTEGER,

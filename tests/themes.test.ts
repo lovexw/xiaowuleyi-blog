@@ -122,6 +122,10 @@ const podcastData = (): PodcastData => ({
       duration: 125,
       cover: '/images/u/202601/a.jpg',
       published_at: TS,
+      transcript: [
+        { t: 0, text: '开场白' },
+        { t: 65, text: '第二段文稿' },
+      ],
     },
   ],
 })
@@ -274,6 +278,7 @@ for (const [themeId, theme] of Object.entries(THEMES as Record<string, ThemeModu
     assert.ok(html.includes('data-audio="/images/u/202601/a.mp3"'), '单集应带音频地址')
     assert.ok(html.includes('/podcast.xml'), '播客页应有订阅地址')
     assert.ok(html.includes('/podcast.js'), '播客页应挂播放器脚本')
+    assert.ok(html.includes('data-pd-seek="65"'), '文字稿段落应带可点击跳转时间点')
   })
 
   test(`${themeId}: home 无排行挂件（榜单收敛到 /rank 页，不再占首页卡片位）`, () => {

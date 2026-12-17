@@ -2190,6 +2190,7 @@ async function viewPodcast() {
       const meta = [
         ep.audio ? `${dur || '时长未知'} · ${fmtSize(ep.audio_size || 0)}` : '未上传音频',
         fmtDateTime(ep.published_at || ep.created_at),
+        ep.transcript ? '含文稿' : '',
       ].join(' · ')
       return `<div class="cat-row" data-id="${ep.id}">
       <div class="cat-main">
@@ -2331,6 +2332,7 @@ function podcastModal(ep) {
         <div class="form-item" style="min-width:130px;max-width:170px;"><label>时长（秒，可自动识别）</label><input class="input" id="pd-duration" type="number" min="0" max="359999" value="${esc(String(ep?.duration ?? 0))}"></div>
       </div>
       <div class="form-item"><label>单集简介（纯文本，换行保留）</label><textarea class="textarea" id="pd-summary" maxlength="2000" rows="3">${esc(ep?.summary || '')}</textarea></div>
+      <div class="form-item"><label>文字稿（可选；每段以 [分:秒] 或 [时:分:秒] 开头，前台点击段落跳到对应音频，可含换行）</label><textarea class="textarea" id="pd-transcript" maxlength="30000" rows="6" placeholder="[0:00] 大家好，欢迎收听……&#10;[0:42] 今天聊聊……">${esc(ep?.transcript || '')}</textarea></div>
       <div class="form-item"><label>音频地址（先点下方「上传音频」）</label><input class="input" id="pd-audio" maxlength="500" value="${esc(ep?.audio || '')}" placeholder="/images/u/…"></div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:-6px 0 12px;">
         <button class="btn btn-sm" type="button" id="pd-audio-pick">上传音频</button>
@@ -2424,6 +2426,7 @@ function podcastModal(ep) {
       episode: Number(m.mask.querySelector('#pd-episode').value) || 0,
       duration: Number(m.mask.querySelector('#pd-duration').value) || 0,
       summary: m.mask.querySelector('#pd-summary').value.trim(),
+      transcript: m.mask.querySelector('#pd-transcript').value.trim(),
       audio: m.mask.querySelector('#pd-audio').value.trim(),
       cover: m.mask.querySelector('#pd-cover').value.trim(),
       status: m.mask.querySelector('#pd-status').checked ? 'published' : 'draft',

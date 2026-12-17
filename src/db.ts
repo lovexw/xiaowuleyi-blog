@@ -1211,6 +1211,9 @@ const SCHEMA_COLUMNS: { table: string; column: string; ddl: string }[] = [
   { table: 'weibo', column: 'pinned', ddl: 'ALTER TABLE weibo ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0' },
   // 微博视频（B19）：一列存单个视频的 JSON（url + 封面帧 + 宽高），空串 = 无视频；写侧解析 parseWeiboVideo / 读侧过滤 weiboVideoView
   { table: 'weibo', column: 'video', ddl: "ALTER TABLE weibo ADD COLUMN video TEXT NOT NULL DEFAULT ''" },
+  // 播客单集文字稿（src/podcast.ts，2026-12）：每段以 [mm:ss] 开头，前台点击段落跳音频。
+  // 老库（含今天早些时候建过 podcast_episodes 的库）缺列时补空串起步
+  { table: 'podcast_episodes', column: 'transcript', ddl: "ALTER TABLE podcast_episodes ADD COLUMN transcript TEXT NOT NULL DEFAULT ''" },
   { table: 'comments', column: 'weibo_id', ddl: 'ALTER TABLE comments ADD COLUMN weibo_id INTEGER NOT NULL DEFAULT 0' },
   { table: 'comments', column: 'parent_id', ddl: 'ALTER TABLE comments ADD COLUMN parent_id INTEGER NOT NULL DEFAULT 0' },
   { table: 'comments', column: 'is_admin', ddl: 'ALTER TABLE comments ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0' },
@@ -1313,6 +1316,7 @@ const SCHEMA_TABLES = [
     audio_size   INTEGER NOT NULL DEFAULT 0,
     audio_mime   TEXT    NOT NULL DEFAULT '',
     duration     INTEGER NOT NULL DEFAULT 0,
+    transcript   TEXT    NOT NULL DEFAULT '',
     cover        TEXT    NOT NULL DEFAULT '',
     status       TEXT    NOT NULL DEFAULT 'draft',
     published_at INTEGER,

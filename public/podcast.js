@@ -287,23 +287,53 @@
     }
   }
 
+  /* ---------------- 文字稿段落高亮（当前播放位置落在哪一段） ---------------- */
+  var activeSegEl = null
+  function highlightTranscript() {
+    var segEl = null
+    if (current >= 0) {
+      var nodes = episodes[current].el.querySelectorAll('[data-pd-seek]')
+      var cur = audio.currentTime || 0
+      var pickT = -1
+      for (var i = 0; i < nodes.length; i++) {
+        var st = Number(nodes[i].getAttribute('data-pd-seek')) || 0
+        if (st <= cur + 0.25 && st >= pickT) {
+          pickT = st
+          segEl = nodes[i]
+        }
+      }
+    }
+    if (segEl === activeSegEl) return
+    if (activeSegEl) activeSegEl.classList.remove('is-active')
+    activeSegEl = segEl
+    if (activeSegEl) activeSegEl.classList.add('is-active')
+  }
+
   /* ---------------- 核心：切集 / 播放 / 暂停 ---------------- */
-  function loadEpisode(i, autoplay) {
+  function loadEpisode(i, autoplay, startAt) {
     if (i < 0 || i >= episodes.length) return
     var ep = episodes[i]
     if (!ep.audio) return
     if (current !== i || audio.src !== absUrl(ep.audio)) {
       saveCurrent(true)
       current = i
-      resumeAt = savedPos(ep.id)
+      // startAt（文字稿段落点击）：从该秒起播；否则按上次续播进度
+      resumeAt = typeof startAt === 'number' && startAt >= 0 ? startAt : savedPos(ep.id)
       audio.src = ep.audio
       audio.load()
       renderMeta()
       updateMediaSession()
+    } else if (typeof startAt === 'number' && startAt >= 0) {
+      try {
+        audio.currentTime = startAt
+      } catch (e) {
+        /* 元数据未就绪时忽略（loadedmetadata 后会再对齐） */
+      }
     }
     showPlayer()
     renderProgress()
     highlight()
+    highlightTranscript()
     if (autoplay) {
       var p = audio.play()
       if (p && p.catch) {
@@ -314,6 +344,13 @@
         })
       }
     }
+  }
+
+  /** 文字稿段落点击：把当前单集（或该段所属单集）跳到指定秒数并开始播放 */
+  function seekEpisode(i, t) {
+    if (i < 0 || i >= episodes.length || !episodes[i].audio) return
+    if (t < 0) t = 0
+    loadEpisode(i, true, t)
   }
 
   function togglePlay() {
@@ -352,23 +389,25 @@
   audio.addEventListener('loadedmetadata', function () {
     if (resumeAt > 0) {
       var d = isFinite(audio.duration) ? audio.duration : 0
-      if (d <= 0 || resumeAt < d - 1) {
-        try {
-          audio.currentTime = resumeAt
-        } catch (e) {
-          /* ignore */
-        }
+      // 段落时间戳 / 续播位置超出时长（如文件被替换短了）时落到片尾前一点，别倒回 0 从头放
+      var target = d > 0 && resumeAt > d - 0.5 ? Math.max(0, d - 0.5) : resumeAt
+      try {
+        audio.currentTime = target
+      } catch (e) {
+        /* ignore */
       }
       resumeAt = 0
     }
     renderMeta()
     renderProgress()
+    highlightTranscript()
   })
   audio.addEventListener('durationchange', function () {
     renderProgress()
   })
   audio.addEventListener('timeupdate', function () {
     renderProgress()
+    highlightTranscript()
     saveCurrent(false)
     if ('mediaSession' in navigator && window.MediaPositionState && isFinite(audio.duration) && audio.duration > 0) {
       try {
@@ -402,6 +441,7 @@
       loadEpisode(current + 1, true)
     } else {
       highlight()
+      highlightTranscript()
       updateMediaSession()
     }
   })
@@ -465,20 +505,24 @@
     resumeAt = 0
     hidePlayer()
     highlight()
+    highlightTranscript()
     if (document.title.indexOf('▶ ') === 0) document.title = document.title.slice(2)
   })
 
-  /* 列表里的播放按钮（封面 / 标题 / 「播放」按钮三处都是 data-pd-play） */
+  /* 列表里的播放按钮（封面 / 标题 / 「播放」按钮三处都是 data-pd-play）
+   * 文字稿段落（data-pd-seek="秒"）：点击把该单集跳到对应位置并播放 */
   pd.addEventListener('click', function (ev) {
     var t = ev.target
-    while (t && t !== pd && !(t.hasAttribute && t.hasAttribute('data-pd-play'))) t = t.parentNode
+    while (t && t !== pd && !(t.hasAttribute && (t.hasAttribute('data-pd-play') || t.hasAttribute('data-pd-seek')))) t = t.parentNode
     if (!t || t === pd) return
     var epEl = t
     while (epEl && epEl !== pd && !(epEl.hasAttribute && epEl.hasAttribute('data-pd-ep'))) epEl = epEl.parentNode
     if (!epEl || epEl === pd) return
     var idx = indexOfId(epEl.getAttribute('data-id'))
     if (idx < 0) return
-    if (current === idx) {
+    if (t.hasAttribute('data-pd-seek')) {
+      seekEpisode(idx, Number(t.getAttribute('data-pd-seek')) || 0)
+    } else if (current === idx) {
       togglePlay()
     } else {
       loadEpisode(idx, true)
