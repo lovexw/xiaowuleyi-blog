@@ -357,8 +357,8 @@ export async function listPosts(db: SqlDb, opts: ListPostsOptions = {}): Promise
  * 首页文章列表混排（播客曝光，2026-12）：已发布文章 + 已发布播客单集按时间合并分页。
  * 只给「无筛选、默认最新排序、未开站点可见窗口」的首页列表用（pages.ts renderList 判定）——
  * 标签/分类/搜索/其它排序口径不混入播客，避免 0 阅读 0 点赞的单集把排序榜搅乱。
- * 返回行统一形状：kind='podcast' 的行 slug 为单集 id 字符串、tags 为 '[]'、views/likes/pinned 为 0，
- * episode/duration 带出（文章侧为 0）。排序与 listPosts 的 latest 同口径：pinned DESC + 时间倒序，
+ * 返回行统一形状：kind='podcast' 的行 slug 为单集 id 字符串、tags 为 '[]'、views/pinned 为 0，
+ * episode/duration 与点赞/播放/听众数带出（文章侧 plays/listeners 为 0）。排序与 listPosts 的 latest 同口径：pinned DESC + 时间倒序，
  * 尾部用 (kind, id) 稳定次序，保证翻页不重不漏。
  */
 export interface HomeFeedRow {
@@ -376,6 +376,9 @@ export interface HomeFeedRow {
   created_at: number
   episode: number
   duration: number
+  /** 播客单集统计（文章行恒为 0）；首页混排元信息用 */
+  plays: number
+  listeners: number
 }
 
 export interface ListHomeFeedResult {
@@ -388,10 +391,10 @@ export interface ListHomeFeedResult {
 export async function listHomeFeed(db: SqlDb, opts: { page?: number; limit?: number } = {}): Promise<ListHomeFeedResult> {
   const page = clampInt(opts.page, 1, 1000, 1)
   const limit = clampInt(opts.limit, 1, 100, 10)
-  const union = `SELECT 'post' AS kind, id, slug, title, summary, cover, tags, views, likes, pinned, published_at, created_at, 0 AS episode, 0 AS duration
+  const union = `SELECT 'post' AS kind, id, slug, title, summary, cover, tags, views, likes, pinned, published_at, created_at, 0 AS episode, 0 AS duration, 0 AS plays, 0 AS listeners
        FROM posts WHERE status = 'published' AND deleted_at IS NULL
        UNION ALL
-       SELECT 'podcast' AS kind, id, CAST(id AS TEXT) AS slug, title, summary, cover, '[]' AS tags, 0 AS views, 0 AS likes, 0 AS pinned, published_at, created_at, episode, duration
+       SELECT 'podcast' AS kind, id, CAST(id AS TEXT) AS slug, title, summary, cover, '[]' AS tags, 0 AS views, likes, 0 AS pinned, published_at, created_at, episode, duration, plays, listeners
        FROM podcast_episodes WHERE status = 'published'`
   const [itemsRes, countRes] = await Promise.all([
     db
@@ -1238,6 +1241,42 @@ export async function likeDelta(
   return row?.likes ?? 0
 }
 
+/** 播客单集点赞（/api/public/like/podcast/:id）：与文章/微博同款可取消、计数不为负。
+ *  只认已发布单集；草稿/不存在回 0（不透露存在性）。栏目开关由调用方在端点先判。 */
+export async function podcastLikeDelta(db: SqlDb, id: number, delta: number): Promise<number> {
+  const d = delta === -1 ? -1 : 1
+  await db
+    .prepare("UPDATE podcast_episodes SET likes = CASE WHEN likes + ? < 0 THEN 0 ELSE likes + ? END WHERE id = ? AND status = 'published'")
+    .bind(d, d, id)
+    .run()
+  const row = await db
+    .prepare("SELECT likes FROM podcast_episodes WHERE id = ? AND status = 'published'")
+    .bind(id)
+    .first<{ likes: number }>()
+  return Number(row?.likes) || 0
+}
+
+/** 播客播放埋点（/api/public/podcast/:id/play）：每次开播 plays +1；带匿名 vid 时
+ *  (podcast_id, vid) 首次出现再给 listeners +1（一次 INSERT OR IGNORE 的 changes 判定，幂等）。
+ *  返回落库后的实时计数供前端就地回填。调用方已校验单集存在且已发布。 */
+export async function recordPodcastPlay(db: SqlDb, id: number, vid: string): Promise<{ plays: number; listeners: number }> {
+  await db.prepare("UPDATE podcast_episodes SET plays = plays + 1 WHERE id = ? AND status = 'published'").bind(id).run()
+  if (vid) {
+    const ins = await db
+      .prepare('INSERT OR IGNORE INTO podcast_listeners (podcast_id, vid, created_at) VALUES (?, ?, ?)')
+      .bind(id, vid, Date.now())
+      .run()
+    if ((ins.meta.changes ?? 0) > 0) {
+      await db.prepare("UPDATE podcast_episodes SET listeners = listeners + 1 WHERE id = ? AND status = 'published'").bind(id).run()
+    }
+  }
+  const row = await db
+    .prepare('SELECT plays, listeners FROM podcast_episodes WHERE id = ?')
+    .bind(id)
+    .first<{ plays: number; listeners: number }>()
+  return { plays: Number(row?.plays) || 0, listeners: Number(row?.listeners) || 0 }
+}
+
 /** 批量取一组微博的已审核评论数：{weiboId: count}。
  *  INDEXED BY 是硬约束（生产实测 2026-10-15）：不带它时规划器误选 idx_comments_status，
  *  每次全表扫全部已审评论；强制走 weibo_id 索引后十次精准 seek。索引由 ensureSchema 兜底建 */
@@ -1323,6 +1362,10 @@ const SCHEMA_COLUMNS: { table: string; column: string; ddl: string }[] = [
   // 播客单集文字稿（src/podcast.ts，2026-12）：每段以 [mm:ss] 开头，前台点击段落跳音频。
   // 老库（含今天早些时候建过 podcast_episodes 的库）缺列时补空串起步
   { table: 'podcast_episodes', column: 'transcript', ddl: "ALTER TABLE podcast_episodes ADD COLUMN transcript TEXT NOT NULL DEFAULT ''" },
+  // 播客统计与点赞（src/podcast.ts，2026-12）：播放次数 / 独立听众数 / 点赞数；老库缺列时补 0 起步
+  { table: 'podcast_episodes', column: 'plays', ddl: 'ALTER TABLE podcast_episodes ADD COLUMN plays INTEGER NOT NULL DEFAULT 0' },
+  { table: 'podcast_episodes', column: 'listeners', ddl: 'ALTER TABLE podcast_episodes ADD COLUMN listeners INTEGER NOT NULL DEFAULT 0' },
+  { table: 'podcast_episodes', column: 'likes', ddl: 'ALTER TABLE podcast_episodes ADD COLUMN likes INTEGER NOT NULL DEFAULT 0' },
   { table: 'comments', column: 'weibo_id', ddl: 'ALTER TABLE comments ADD COLUMN weibo_id INTEGER NOT NULL DEFAULT 0' },
   // 播客单集评论（src/podcast.ts 单集页，2026-12）：归属列，其余三类评论固定为 0（留言板等值必须带 AND podcast_id = 0）
   { table: 'comments', column: 'podcast_id', ddl: 'ALTER TABLE comments ADD COLUMN podcast_id INTEGER NOT NULL DEFAULT 0' },
@@ -1429,10 +1472,21 @@ const SCHEMA_TABLES = [
     duration     INTEGER NOT NULL DEFAULT 0,
     transcript   TEXT    NOT NULL DEFAULT '',
     cover        TEXT    NOT NULL DEFAULT '',
+    plays        INTEGER NOT NULL DEFAULT 0,
+    listeners    INTEGER NOT NULL DEFAULT 0,
+    likes        INTEGER NOT NULL DEFAULT 0,
     status       TEXT    NOT NULL DEFAULT 'draft',
     published_at INTEGER,
     created_at   INTEGER NOT NULL,
     updated_at   INTEGER NOT NULL
+  )`,
+  // 播客独立听众明细（2026-12）：(podcast_id, vid) 主键幂等去重，listeners 列是去重计数；
+  // 随备份 / 整站包走（不进边缘缓存，公开面只读列计数）
+  `CREATE TABLE IF NOT EXISTS podcast_listeners (
+    podcast_id INTEGER NOT NULL,
+    vid        TEXT    NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (podcast_id, vid)
   )`,
   // 访客统计日志（src/stats.ts）：只存匿名 vid 与来源域名，不进备份，保留 180 天
   `CREATE TABLE IF NOT EXISTS visit_log (

@@ -2187,10 +2187,12 @@ async function viewPodcast() {
     .map((ep) => {
       const no = ep.episode > 0 ? `EP.${String(ep.episode).padStart(2, '0')}` : ''
       const dur = fmtPodcastDuration(ep.duration)
+      const stats = `${Number(ep.plays) || 0} 次播放 · ${Number(ep.listeners) || 0} 人收听 · ${Number(ep.likes) || 0} 赞`
       const meta = [
         ep.audio ? `${dur || '时长未知'} · ${fmtSize(ep.audio_size || 0)}` : '未上传音频',
         fmtDateTime(ep.published_at || ep.created_at),
         ep.transcript ? '含文稿' : '',
+        stats,
       ].join(' · ')
       return `<div class="cat-row" data-id="${ep.id}">
       <div class="cat-main">

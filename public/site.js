@@ -490,12 +490,15 @@
     if (e.key === 'Escape') closeNavMenus(null)
   })
 
-  /* ---------------- 点赞（文章 + 微博，localStorage 防重复，可再点取消） ---------------- */
+  /* ---------------- 点赞（文章 + 微博 + 播客单集，localStorage 防重复，可再点取消） ---------------- */
   // 刷新/回访时按 localStorage 回填已赞样式：否则按钮看着没赞过，再点一次反而变成取消赞
   document.querySelectorAll('.like-btn').forEach(function (btn) {
-    var isWeibo = btn.getAttribute('data-type') === 'weibo'
-    var targetId = isWeibo ? btn.getAttribute('data-id') : btn.getAttribute('data-slug')
-    if (targetId && storeGet('bloghao-liked-' + (isWeibo ? 'wb-' + targetId : targetId)) === '1') {
+    var type = btn.getAttribute('data-type')
+    var isWeibo = type === 'weibo'
+    var isPodcast = type === 'podcast'
+    var targetId = isWeibo || isPodcast ? btn.getAttribute('data-id') : btn.getAttribute('data-slug')
+    var prefix = isWeibo ? 'wb-' : isPodcast ? 'pd-' : ''
+    if (targetId && storeGet('bloghao-liked-' + prefix + targetId) === '1') {
       btn.classList.add('liked')
     }
   })
@@ -503,13 +506,17 @@
     var btn = e.target && e.target.closest ? e.target.closest('.like-btn') : null
     if (!btn) return
     e.preventDefault()
-    var isWeibo = btn.getAttribute('data-type') === 'weibo'
-    var targetId = isWeibo ? btn.getAttribute('data-id') : btn.getAttribute('data-slug')
+    var type = btn.getAttribute('data-type')
+    var isWeibo = type === 'weibo'
+    var isPodcast = type === 'podcast'
+    var targetId = isWeibo || isPodcast ? btn.getAttribute('data-id') : btn.getAttribute('data-slug')
     if (!targetId || btn.dataset.busy) return
-    var key = 'bloghao-liked-' + (isWeibo ? 'wb-' + targetId : targetId)
+    var key = 'bloghao-liked-' + (isWeibo ? 'wb-' : isPodcast ? 'pd-' : '') + targetId
     var url = isWeibo
       ? '/api/public/like/weibo/' + encodeURIComponent(targetId)
-      : '/api/public/like/' + encodeURIComponent(targetId)
+      : isPodcast
+        ? '/api/public/like/podcast/' + encodeURIComponent(targetId)
+        : '/api/public/like/' + encodeURIComponent(targetId)
     var liked = storeGet(key) === '1'
     btn.dataset.busy = '1'
     postJSON(url, { delta: liked ? -1 : 1 })

@@ -41,6 +41,8 @@ import {
   listPosts,
   listWeibo,
   likeDelta,
+  podcastLikeDelta,
+  recordPodcastPlay,
   MAX_CONTENT_BYTES,
   parseTags,
   parseWeiboImages,
@@ -1502,8 +1504,9 @@ api.post('/admin/podcast/:id/status', async (c) => {
 api.delete('/admin/podcast/:id', async (c) => {
   const id = parseId(c.req.param('id'))
   if (!id) return jsonError('单集不存在', 404)
-  // 单集评论随单集删除（与文章/微博删文清评论同口径；评论没有回收站）
+  // 单集评论与听众明细随单集删除（与文章/微博删文清评论同口径；评论没有回收站）
   await c.env.DB.prepare('DELETE FROM comments WHERE podcast_id = ?').bind(id).run()
+  await c.env.DB.prepare('DELETE FROM podcast_listeners WHERE podcast_id = ?').bind(id).run()
   // 不顺手删图床文件：同一音频可能被其它单集/文章引用，孤儿媒体由「媒体体检 → 清理未引用」统一处理
   await c.env.DB.prepare('DELETE FROM podcast_episodes WHERE id = ?').bind(id).run()
   c.executionCtx.waitUntil(purgePageCache(c.env.DB))
@@ -3256,6 +3259,40 @@ api.post('/public/like/:slug', async (c) => {
   const cutoff = await pageVisibleCutoff(c.env.DB, c.req.raw, settings, 'posts')
   const likes = await likeDelta(c.env.DB, 'posts', 'slug', slug, delta, cutoff)
   return c.json({ ok: true, likes })
+})
+
+api.post('/public/like/podcast/:id', async (c) => {
+  // 与文章/微博共用同一档点赞限流（30 次/10 分钟/IP）
+  if (!rateLimit(c.env, `like:${clientIp(c.req.raw)}`, 30, 10 * 60_000)) return jsonError('操作太频繁了，休息一下吧', 429)
+  const id = parseId(c.req.param('id'))
+  if (!id) return jsonError('参数错误')
+  const body = await c.req.json<{ delta?: number }>().catch(() => null)
+  const delta = body?.delta === -1 ? -1 : 1
+  // 栏目关闭 / 草稿 / 不存在都按「不存在」回 0（不透露存在性，同文章可见窗口口径）
+  const settings = await getSettings(c.env.DB)
+  if (!podcastEnabled(settings)) return c.json({ ok: true, likes: 0 })
+  const row = await getPodcastEpisodeById(c.env.DB, id)
+  if (!row || row.status !== 'published' || !podcastView(row)) return c.json({ ok: true, likes: 0 })
+  const likes = await podcastLikeDelta(c.env.DB, id, delta)
+  return c.json({ ok: true, likes })
+})
+
+api.post('/public/podcast/:id/play', async (c) => {
+  // 播放埋点（public/podcast.js 在音频真正开播时上报）：120 次/10 分钟/IP 足够正常翻阅，
+  // 这是无鉴权写面，限流兜底；超限静默放行（统计不该挡住播放）
+  if (!rateLimit(c.env, `pdplay:${clientIp(c.req.raw)}`, 120, 10 * 60_000)) return c.json({ ok: true })
+  // 站长自己听不计（与微博阅读量同口径：登录态不写库）
+  if (await getSessionUser(c.env.DB, c.req.raw)) return c.json({ ok: true })
+  const id = parseId(c.req.param('id'))
+  if (!id) return c.json({ ok: true })
+  const body = await c.req.json<{ vid?: string }>().catch(() => null)
+  const vid = cleanVid(body?.vid)
+  const settings = await getSettings(c.env.DB)
+  if (!podcastEnabled(settings)) return c.json({ ok: true })
+  const row = await getPodcastEpisodeById(c.env.DB, id)
+  if (!row || row.status !== 'published' || !podcastView(row)) return c.json({ ok: true })
+  const stats = await recordPodcastPlay(c.env.DB, id, vid)
+  return c.json({ ok: true, plays: stats.plays, listeners: stats.listeners })
 })
 
 /* ---------------- 访客统计打点（公开，site.js 上报，见 src/stats.ts） ---------------- */

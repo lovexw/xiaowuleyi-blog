@@ -7,8 +7,10 @@ import {
   podcastContentHtml,
   fmtPodcastDuration,
   fmtPodcastRssDuration,
+  fmtPodcastStat,
   fmtTranscriptStamp,
   parsePodcastEpisodePayload,
+  podcastLikeBtn,
   parsePodcastTranscript,
   podcastAudioUrl,
   podcastCoverUrl,
@@ -24,7 +26,9 @@ import {
 } from '../src/podcast.ts'
 import { AUDIO_MIME_BY_EXT, AUDIO_MIMES, audioExtOf, parseRangeHeader, saveUpload, sniffAudioExt } from '../src/store.ts'
 import { pageCacheKeyFor, isImageStorable } from '../src/pagecache.ts'
-import { buildOnThisDayItems, DEFAULT_SETTINGS } from '../src/db.ts'
+import { buildOnThisDayItems, DEFAULT_SETTINGS, listHomeFeed, podcastLikeDelta, recordPodcastPlay } from '../src/db.ts'
+import { createD1 } from '../docker-poc/shims/d1.ts'
+import type { SqlDb } from '../src/types.ts'
 import { buildSitemap } from '../src/rss.ts'
 import { siteNav } from '../src/render.ts'
 import type { SettingsMap } from '../src/types.ts'
@@ -53,6 +57,9 @@ const row = (over: Partial<PodcastRow> = {}): PodcastRow => ({
   duration: 125,
   transcript: '',
   cover: '/images/u/202601/ep1.jpg',
+  plays: 0,
+  listeners: 0,
+  likes: 0,
   status: 'published',
   published_at: 1_700_000_000_000,
   created_at: 1_700_000_000_000,
@@ -445,3 +452,97 @@ test('播客评论：schema.sql 与 db.ts 增量迁移都有 comments.podcast_id
   assert.ok(pagesSrc.includes('listHomeFeed(c.env.DB'))
   assert.ok(pagesSrc.includes('export async function renderPodcastEpisode'))
 })
+
+/* ---------------- 播放量 / 独立听众 / 点赞（2026-12） ---------------- */
+
+test('fmtPodcastStat：上万折「万」，0 与非法收敛到 0；podcastLikeBtn 带 data-type=podcast', () => {
+  assert.equal(fmtPodcastStat(0), '0')
+  assert.equal(fmtPodcastStat(9999), '9999')
+  assert.equal(fmtPodcastStat(10000), '1 万')
+  assert.equal(fmtPodcastStat(12345), '1.2 万')
+  assert.equal(fmtPodcastStat(-5), '0')
+  assert.equal(fmtPodcastStat(Number.NaN), '0')
+  const btn = podcastLikeBtn({ id: 7, likes: 12 })
+  assert.ok(btn.includes('data-type="podcast"'))
+  assert.ok(btn.includes('data-id="7"'))
+  assert.ok(btn.includes('data-count>12</b>'))
+})
+
+test('单集列表与单集独立页都显示播放/收听数与点赞按钮；空数据也显示 0', () => {
+  const ep = podcastView(row({ id: 7, plays: 12345, listeners: 66, likes: 5 }))!
+  const list = podcastContentHtml({ settings: baseSettings, episodes: [ep] })
+  for (const hay of [list, podcastEpisodeContentHtml({ settings: baseSettings, episode: ep })]) {
+    assert.ok(hay.includes('data-pd-plays>1.2 万</span>'))
+    assert.ok(hay.includes('data-pd-listeners>66</span>'))
+    assert.ok(hay.includes('次播放'))
+    assert.ok(hay.includes('人收听'))
+    assert.ok(hay.includes('class="like-btn pd-like"'))
+    assert.ok(hay.includes('data-type="podcast" data-id="7"'))
+    assert.ok(hay.includes('data-count>5</b>'))
+  }
+})
+
+test('播客统计与点赞 schema/迁移/备份/接口登记齐全', () => {
+  const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8')
+  const dbSrc = readFileSync(new URL('../src/db.ts', import.meta.url), 'utf8')
+  const apiSrc = readFileSync(new URL('../src/api.ts', import.meta.url), 'utf8')
+  const backup = readFileSync(new URL('../src/backup.ts', import.meta.url), 'utf8')
+  const bundle = readFileSync(new URL('../src/sitebundle.ts', import.meta.url), 'utf8')
+  assert.ok(schema.includes('CREATE TABLE IF NOT EXISTS podcast_listeners'))
+  for (const col of ['plays', 'listeners', 'likes']) {
+    assert.ok(dbSrc.includes(`ALTER TABLE podcast_episodes ADD COLUMN ${col} INTEGER NOT NULL DEFAULT 0`), `缺 ${col} 老库迁移`)
+  }
+  // 混排查询带出真实统计列
+  assert.ok(dbSrc.includes('episode, duration, plays, listeners'))
+  assert.ok(apiSrc.includes("api.post('/public/like/podcast/:id'"))
+  assert.ok(apiSrc.includes("api.post('/public/podcast/:id/play'"))
+  assert.ok(apiSrc.includes("DELETE FROM podcast_listeners WHERE podcast_id = ?"))
+  assert.ok(backup.includes("'podcast_listeners'"))
+  assert.ok(bundle.includes("'podcast_listeners'"))
+})
+
+test('recordPodcastPlay / podcastLikeDelta / listHomeFeed：播放累计、按 vid 去重听众、点赞可取消、混排带统计', async () => {
+  const db = createD1(':memory:') as unknown as SqlDb
+  await db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'))
+  const now = 1_800_000_000_000
+  await db
+    .prepare("INSERT INTO podcast_episodes (id, title, episode, audio, status, published_at, created_at, updated_at) VALUES (1, '第一集', 1, '/images/u/a', 'published', ?, ?, ?)")
+    .bind(now, now, now)
+    .run()
+  await db
+    .prepare("INSERT INTO podcast_episodes (id, title, status, created_at, updated_at) VALUES (2, '草稿', 'draft', ?, ?)")
+    .bind(now, now)
+    .run()
+  await db
+    .prepare("INSERT INTO posts (slug, title, content, summary, tags, status, pinned, views, likes, published_at, created_at, updated_at) VALUES ('hello', '文章', '<p>x</p>', '', '[]', 'published', 0, 3, 4, ?, ?, ?)")
+    .bind(now - 1000, now - 1000, now)
+    .run()
+
+  // 播放：无 vid 只加播放量；同 vid 重复只算一次听众；不同 vid 再加听众；草稿不可点
+  assert.deepEqual(await recordPodcastPlay(db, 1, ''), { plays: 1, listeners: 0 })
+  assert.deepEqual(await recordPodcastPlay(db, 1, 'vidAAA'), { plays: 2, listeners: 1 })
+  assert.deepEqual(await recordPodcastPlay(db, 1, 'vidAAA'), { plays: 3, listeners: 1 })
+  assert.deepEqual(await recordPodcastPlay(db, 1, 'vidBBB'), { plays: 4, listeners: 2 })
+
+  // 点赞：加一 / 取消 / 再减不为负；草稿点不到
+  assert.equal(await podcastLikeDelta(db, 1, 1), 1)
+  assert.equal(await podcastLikeDelta(db, 1, 1), 2)
+  assert.equal(await podcastLikeDelta(db, 1, -1), 1)
+  assert.equal(await podcastLikeDelta(db, 1, -1), 0)
+  assert.equal(await podcastLikeDelta(db, 1, -1), 0)
+  assert.equal(await podcastLikeDelta(db, 2, 1), 0)
+  assert.equal(await podcastLikeDelta(db, 1, 1), 1)
+
+  // 首页混排行带真实统计（文章行 plays/listeners 恒 0、likes 为文章点赞数）
+  const feed = await listHomeFeed(db, { page: 1, limit: 10 })
+  assert.equal(feed.total, 2)
+  const pod = feed.items.find((i) => i.kind === 'podcast')!
+  assert.equal(pod.plays, 4)
+  assert.equal(pod.listeners, 2)
+  assert.equal(pod.likes, 1)
+  const post = feed.items.find((i) => i.kind === 'post')!
+  assert.equal(post.plays, 0)
+  assert.equal(post.listeners, 0)
+  assert.equal(post.likes, 4)
+})
+

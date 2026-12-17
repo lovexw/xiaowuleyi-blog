@@ -164,6 +164,54 @@
   }
   applyRate()
 
+  /* ---------------- 播放量 / 独立听众上报（2026-12） ----------------
+   * 音频真正开播（playing）时 POST /api/public/podcast/:id/play（带 localStorage 匿名 vid），
+   * 同一次页面浏览同一集只报一次（暂停/续播/拖进度不重复累加）；接口回传实时计数后
+   * 就地回填 [data-pd-plays] / [data-pd-listeners]（页边缓存最多 30 分钟的旧数字不影响本人看到最新）。 */
+  function fmtStat(n) {
+    var v = Math.floor(Number(n) || 0)
+    if (v < 0) v = 0
+    if (v < 10000) return String(v)
+    return (v / 10000).toFixed(1).replace(/\.0$/, '') + ' 万'
+  }
+  function visitorId() {
+    var vid = lsGet('xw-vid')
+    if (!vid) {
+      vid = Date.now().toString(36) + Math.random().toString(36).slice(2, 10)
+      lsSet('xw-vid', vid)
+    }
+    return vid
+  }
+  var reportedPlay = {}
+  function updateStats(id, d) {
+    if (!d) return
+    for (var i = 0; i < episodes.length; i++) {
+      if (episodes[i].id !== String(id)) continue
+      var el = episodes[i].el
+      var p = el.querySelector('[data-pd-plays]')
+      var l = el.querySelector('[data-pd-listeners]')
+      if (p && typeof d.plays === 'number') p.textContent = fmtStat(d.plays)
+      if (l && typeof d.listeners === 'number') l.textContent = fmtStat(d.listeners)
+    }
+  }
+  function reportPlay(id) {
+    if (!id) return
+    fetch('/api/public/podcast/' + encodeURIComponent(id) + '/play', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ vid: visitorId() }),
+      credentials: 'same-origin',
+      keepalive: true,
+    })
+      .then(function (r) {
+        return r.json()
+      })
+      .then(function (d) {
+        if (d && d.ok) updateStats(id, d)
+      })
+      .catch(function () {})
+  }
+
   /* ---------------- 播放器显示/更新 ---------------- */
   function setArt(el, cover, fallbackChar) {
     el.textContent = ''
@@ -426,6 +474,14 @@
     highlight()
     renderMeta()
     updateMediaSession()
+  })
+  audio.addEventListener('playing', function () {
+    if (current < 0) return
+    var ep = episodes[current]
+    if (ep && ep.id && !reportedPlay[ep.id]) {
+      reportedPlay[ep.id] = 1
+      reportPlay(ep.id)
+    }
   })
   audio.addEventListener('pause', function () {
     renderToggle()

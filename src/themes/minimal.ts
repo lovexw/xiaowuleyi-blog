@@ -8,6 +8,7 @@ import {
   esc,
   fmtDate,
 
+  fmtWeiboViews,
   footLinks,
   friendLinkApply,
   friendLinkCards,
@@ -71,6 +72,7 @@ export function home(d: HomeData): string {
   <div class="mn-item-main">
     <h2 class="mn-item-title">${markHtml(p.title, d.q)}${p.badge ? `<sup class="mn-pin mn-pod">${esc(p.badge)}</sup>` : ''}${p.pinned ? `<sup class="mn-pin">TOP</sup>` : ''}</h2>
     <p class="mn-item-abs">${markHtml(p.summary, d.q)}</p>
+    ${p.kind === 'podcast' ? `<p class="mn-item-stat">${esc(fmtWeiboViews(p.plays || 0))} 次播放 · ${esc(fmtWeiboViews(p.listeners || 0))} 人收听</p>` : ''}
   </div>
   ${p.cover ? `<div class="mn-thumb"><img src="${esc(p.cover)}" loading="lazy" alt=""></div>` : ''}
 </a>`

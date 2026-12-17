@@ -126,6 +126,9 @@ const podcastData = (): PodcastData => ({
         { t: 0, text: '开场白' },
         { t: 65, text: '第二段文稿' },
       ],
+      plays: 12,
+      listeners: 5,
+      likes: 3,
     },
   ],
 })

@@ -50,6 +50,12 @@ Body `{"delta": 1}` 或 `{"delta": -1}`，返回 `{"ok":true,"likes":7}`。计�
 ### POST /api/public/like/weibo/:id
 微博点赞，同上。
 
+### POST /api/public/like/podcast/:id
+播客单集点赞，Body 与响应同 `POST /api/public/like/:slug`（`{"delta":1|-1}` → `{"ok":true,"likes":N}`，可取消、不为负）。只认已发布单集；播客栏目未启用 / 草稿 / 不存在统一回 `likes: 0`（不透露存在性）。与文章 / 微博共用同一档限流（30 次/10 分钟/IP）与 localStorage 去重键 `bloghao-liked-pd-<id>`。
+
+### POST /api/public/podcast/:id/play
+播客播放埋点（`public/podcast.js` 在音频真正开播时上报）。Body `{"vid":"<匿名访客 id，可选>"}`（只收 `[A-Za-z0-9_-]`、截 64 位，同访客统计 `xw-vid`）。每次调用 `plays + 1`；带 `vid` 且该访客首次听这一集时 `listeners + 1`（`podcast_listeners` 表 `(podcast_id, vid)` 主键幂等去重）。返回 `{"ok":true,"plays":N,"listeners":M}` 供前端就地回填；未启用 / 草稿 / 不存在 / 登录管理员自听都静默 `{"ok":true}` 不计数，限流 120 次/10 分钟/IP。
+
 ### POST /api/public/guestbook
 留言板留言（`/guestbook` 页）。Body 与规则同 `POST /api/public/comments`（`nickname` / `content` / 蜜罐 `link` / 限流 / 审核），无 `slug`；管理员带 `parentId` 即以作者身份回复（楼中楼）。存储上留言板留言是 `post_id = 0 AND weibo_id = 0 AND podcast_id = 0` 的评论（三列全 0 即留言板；播客评论的单集 id 落在 `podcast_id`，不会混进留言板）。响应 `{ok, pending?}`。
 
@@ -273,7 +279,7 @@ AI 可获取面（`src/llms.ts`，`text/plain; charset=utf-8`，`public, max-age
   "status": "published", "published_at": 0 }
 ```
 
-`title` ≤ 60 字；`summary` ≤ 2000 字（纯文本，换行保留）；`audio` 只收站内 `/images/` 地址（先经上传端点拿到），`cover` 收站内 `/images/` 或 `http(s)`；`episode` 0-9999（0 = 不编号），`duration` 0-359999 秒；`transcript` ≤ 30000 字（纯文本，每段行首 `[mm:ss]` 或 `[h:mm:ss]` 标记起始秒数，散行并入上一段；前台点击段落把音频跳到该秒，无时间戳则整篇按 0 秒一段）；`status=published` 必须带音频。`audio_size` / `audio_mime` 由服务端回查 uploads 登记落库，不信客户端；RSS 的 `enclosure` 用这两个值。节目级设置（`podcastEnabled` 三态 `'' | '1' | '0'`、`podcastTitle`、`podcastDescription`、`podcastAuthor`、`podcastCover`、`podcastCategory`）走 `PUT /api/admin/settings`。公开面：`/podcast`（栏目未启用 404）、**单集独立页 `/podcast/:id`**（未启用 / 不存在 / 草稿均为 404；大封面、简介、播放器、文字稿与评论区，评论区复用 `POST /api/public/podcast/:id/comments`）、`/podcast.xml`（iTunes RSS，未启用 404；每个 item 的 `<link>` 指向对应 `/podcast/:id` 单集页）、`/images/*` 支持单段 Range（206 / 416，音频续播拖动进度）。站点首页文章列表在默认「最新」排序且未开可见窗口时会把已发布播客单集一起混排（带「播客 · EP.xx」徽标、链接到单集页；标签 / 搜索 / 其它排序不混入）；「历史上的今天」也纳入往年今日发布的已发布单集（标签「播客」）。单集页与 `/podcast`、`/podcast.xml`、`/sitemap.xml` 均进页面边缘缓存白名单 / sitemap 收录。删除单集时级联删除其下评论（`DELETE /api/admin/podcast/:id`）。
+`title` ≤ 60 字；`summary` ≤ 2000 字（纯文本，换行保留）；`audio` 只收站内 `/images/` 地址（先经上传端点拿到），`cover` 收站内 `/images/` 或 `http(s)`；`episode` 0-9999（0 = 不编号），`duration` 0-359999 秒；`transcript` ≤ 30000 字（纯文本，每段行首 `[mm:ss]` 或 `[h:mm:ss]` 标记起始秒数，散行并入上一段；前台点击段落把音频跳到该秒，无时间戳则整篇按 0 秒一段）；`status=published` 必须带音频。`audio_size` / `audio_mime` 由服务端回查 uploads 登记落库，不信客户端；RSS 的 `enclosure` 用这两个值。节目级设置（`podcastEnabled` 三态 `'' | '1' | '0'`、`podcastTitle`、`podcastDescription`、`podcastAuthor`、`podcastCover`、`podcastCategory`）走 `PUT /api/admin/settings`。公开面：`/podcast`（栏目未启用 404）、**单集独立页 `/podcast/:id`**（未启用 / 不存在 / 草稿均为 404；大封面、简介、播放器、文字稿、播放次数 / 独立听众数 / 点赞按钮与评论区，评论区复用 `POST /api/public/podcast/:id/comments`，点赞走 `POST /api/public/like/podcast/:id`，播放埋点走 `POST /api/public/podcast/:id/play`）、`/podcast.xml`（iTunes RSS，未启用 404；每个 item 的 `<link>` 指向对应 `/podcast/:id` 单集页）、`/images/*` 支持单段 Range（206 / 416，音频续播拖动进度）。站点首页文章列表在默认「最新」排序且未开可见窗口时会把已发布播客单集一起混排（带「播客 · EP.xx」徽标、链接到单集页；标签 / 搜索 / 其它排序不混入）；「历史上的今天」也纳入往年今日发布的已发布单集（标签「播客」；栏目关闭时首页混排与历史今天都剔除播客）。`podcast_episodes` 带 `plays` / `listeners` / `likes` 三列（启动时老库自动 `ALTER` 补列），`podcast_listeners` 随备份与整站包迁移、删除单集时一并清理。单集页与 `/podcast`、`/podcast.xml`、`/sitemap.xml` 均进页面边缘缓存白名单 / sitemap 收录。删除单集时级联删除其下评论与听众明细（`DELETE /api/admin/podcast/:id`）。
 
 ### 分类
 | 方法 | 路径 | 说明 |

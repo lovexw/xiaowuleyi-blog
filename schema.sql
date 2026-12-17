@@ -216,6 +216,9 @@ CREATE TABLE IF NOT EXISTS podcast_episodes (
   duration     INTEGER NOT NULL DEFAULT 0,       -- 时长（秒，0 = 未识别）
   transcript   TEXT    NOT NULL DEFAULT '',      -- 文字稿（每段 [mm:ss] / [h:mm:ss] 开头，前台点击段落跳音频）
   cover        TEXT    NOT NULL DEFAULT '',      -- 单集封面（空 = 用节目封面）
+  plays        INTEGER NOT NULL DEFAULT 0,       -- 播放次数（公开播放埋点累计）
+  listeners    INTEGER NOT NULL DEFAULT 0,       -- 独立听众数（按匿名访客 vid 去重，明细见 podcast_listeners）
+  likes        INTEGER NOT NULL DEFAULT 0,       -- 点赞数（可取消，前台同文章/微博点赞按钮）
   status       TEXT    NOT NULL DEFAULT 'draft', -- published | draft
   published_at INTEGER,
   created_at   INTEGER NOT NULL,
@@ -223,6 +226,13 @@ CREATE TABLE IF NOT EXISTS podcast_episodes (
 );
 -- 公开列表与订阅源读法：WHERE status='published' ORDER BY published_at DESC, id DESC
 CREATE INDEX IF NOT EXISTS idx_podcast_feed ON podcast_episodes (status, published_at DESC, id DESC);
+-- 播客独立听众明细（一个匿名访客 vid 对同一单集只记一行，主键幂等去重；随备份/整站包走）
+CREATE TABLE IF NOT EXISTS podcast_listeners (
+  podcast_id INTEGER NOT NULL,
+  vid        TEXT    NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (podcast_id, vid)
+);
 
 -- Telegram 相册缓冲：一次多选会拆成多条消息（同一 media_group_id），
 -- 先逐条写入这里（图片已转存 R2），几秒没有新图后合并发布成一条微博并清空

@@ -321,7 +321,8 @@ async function renderList(
   const weiboCutoff = weiboVisibleCutoff(settings)
   // 首页文章列表混排播客单集（2026-12 曝光）：只在「无筛选、默认最新排序、未开可见窗口」时启用，
   // 标签/分类/搜索/其它排序不混入播客（避免 0 阅读单集把榜单搅乱）；可见窗口开启时整卡隐藏（同历史上的今天）
-  const mergePodcast = opts.mode === 'home' && !tag && !q && sort === 'latest' && !postCutoff
+  // 栏目未启用时不混排（单集页此时 404，点了就是坏链；播客历史今天的条目同理过滤）
+  const mergePodcast = opts.mode === 'home' && !tag && !q && sort === 'latest' && !postCutoff && podcastEnabled(settings)
 
   // 搜索模式与首页同一套分页：文章走 FTS5（src/fts.ts，短词自动退回 LIKE 同口径），
   // 页码/每页条数由 URL 与 settings.postsPerPage 决定，越界页码在 fts.ts 内部回落到最后一页
@@ -396,7 +397,7 @@ async function renderList(
 
   // 混排模式下的行带 kind/episode（见 db.listHomeFeed）：文章与播客 id 各自独立编号，计数分两路查
   const feedRows = r.items as unknown as Array<
-    PostRow & { kind?: 'post' | 'podcast'; episode?: number }
+    PostRow & { kind?: 'post' | 'podcast'; episode?: number; plays?: number; listeners?: number }
   >
   const [countMap, podCountMap] = await Promise.all([
     postCommentCountMap(
@@ -420,12 +421,14 @@ async function renderList(
         tags: [] as string[],
         published_at: p.published_at ?? p.created_at ?? 0,
         views: 0,
-        likes: 0,
         pinned: false,
         commentCount: podCountMap.get(p.id) ?? 0,
         kind: 'podcast' as const,
         href: podcastEpisodePath(p.id),
         badge: epNo ? `播客 · ${epNo}` : '播客',
+        likes: p.likes ?? 0,
+        plays: p.plays ?? 0,
+        listeners: p.listeners ?? 0,
       }
     }
     const view = toHomePost(p, parseTags(p), countMap.get(p.id) ?? 0)
@@ -595,8 +598,10 @@ async function renderList(
     searchWeibo: searchWeiboView,
     // 搜索页补充结果（独立页面 + 标签）：预渲染 HTML，主题侧透传
     searchExtras,
-    // 纯博客模式：历史上的今天只保留文章与播客条目（微博模块已隐藏）
-    onThisDay: mode === 'blog' && otd ? otd.filter((i) => i.kind !== 'weibo') : otd,
+    // 纯博客模式：历史上的今天只保留文章与播客条目（微博模块已隐藏）；播客栏目关闭时剔除播客条目（避免链到 404）
+    onThisDay: otd
+      ? otd.filter((i) => !(mode === 'blog' && i.kind === 'weibo') && !(i.kind === 'podcast' && !podcastEnabled(settings)))
+      : otd,
   })
   // 分类归档页（B23）：meta description 优先用分类描述，面包屑「首页 → 分类」；
   // 搜索页是工具页（noindex）不出结构化数据

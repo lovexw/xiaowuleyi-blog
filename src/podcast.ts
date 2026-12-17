@@ -55,6 +55,9 @@ export interface PodcastRow {
   duration: number
   transcript: string
   cover: string
+  plays: number
+  listeners: number
+  likes: number
   status: string
   published_at: number | null
   created_at: number
@@ -72,6 +75,10 @@ export interface PodcastEpisodeView {
   cover: string
   published_at: number
   transcript: PodcastTranscriptSegment[]
+  /** 统计与互动（2026-12）：播放次数 / 独立听众数 / 点赞数 */
+  plays: number
+  listeners: number
+  likes: number
 }
 
 export interface PodcastInput {
@@ -209,6 +216,28 @@ export function fmtTranscriptStamp(sec: number): string {
   return fmtPodcastDuration(sec) || '0:00'
 }
 
+/** 统计数字文案（播放量 / 听众数）：四位数以内原样，上万折成「1.2 万」（与微博阅读量同口径） */
+export function fmtPodcastStat(n: number): string {
+  const v = Math.max(0, Math.floor(Number(n) || 0))
+  if (v < 10000) return String(v)
+  return `${(v / 10000).toFixed(1).replace(/\.0$/, '')} 万`
+}
+
+/** 播客点赞按钮：复用全站 .like-btn 交互（public/site.js 统一委托），data-type=podcast 走
+ *  /api/public/like/podcast/:id，localStorage 键 bloghao-liked-pd-<id>；只在播客页内出现 */
+export function podcastLikeBtn(ep: Pick<PodcastEpisodeView, 'id' | 'likes'>): string {
+  return `<button class="like-btn pd-like" type="button" data-type="podcast" data-id="${ep.id}" data-likes="${ep.likes}" aria-label="点赞" title="点赞">
+  <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M12 21s-7.5-4.9-10-9.3C.5 8.4 2.3 4.9 5.7 4.5c2-.2 3.9.8 5 2.5a5.7 5.7 0 0 1 5-2.5c3.4.4 5.2 3.9 3.7 7.2C19.5 16.1 12 21 12 21z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+  <b class="like-count" data-count>${ep.likes}</b>
+</button>`
+}
+
+/** 单集统计行（列表条目与单集独立页共用）：播放次数 + 独立听众数，data-pd-plays / data-pd-listeners
+ *  留作 public/podcast.js 播放上报后就用回填（首次开播 plays++，新访客 listeners++） */
+function podcastStatsHtml(ep: PodcastEpisodeView): string {
+  return `<span class="pd-ep-stats"><span class="pd-ep-stat"><span class="pd-ep-stat-n" data-pd-plays>${fmtPodcastStat(ep.plays)}</span> 次播放</span><span class="pd-ep-stat"><span class="pd-ep-stat-n" data-pd-listeners>${fmtPodcastStat(ep.listeners)}</span> 人收听</span></span>`
+}
+
 /** 时间戳白名单：0 / 非法返回 0，正值封顶 2100 年 */
 function tsOf(v: unknown): number {
   const n = Number(v)
@@ -271,12 +300,15 @@ export function podcastView(row: PodcastRow): PodcastEpisodeView | null {
     cover: podcastCoverUrl(row.cover),
     published_at: Number(row.published_at) || Number(row.created_at) || 0,
     transcript: parsePodcastTranscript(row.transcript || ''),
+    plays: Number(row.plays) || 0,
+    listeners: Number(row.listeners) || 0,
+    likes: Number(row.likes) || 0,
   }
 }
 
 /* ---------------- 数据库 ---------------- */
 
-const COLS = 'id, title, episode, summary, audio, audio_size, audio_mime, duration, transcript, cover, status, published_at, created_at, updated_at'
+const COLS = 'id, title, episode, summary, audio, audio_size, audio_mime, duration, transcript, cover, plays, listeners, likes, status, published_at, created_at, updated_at'
 
 export async function listPublishedPodcastEpisodes(db: SqlDb): Promise<PodcastRow[]> {
   const { results } = await db
@@ -397,11 +429,12 @@ function podcastEpisodeRowHtml(ep: PodcastEpisodeView, progCover: string): strin
   return `<article class="pd-ep" data-pd-ep data-id="${ep.id}" data-audio="${esc(ep.audio)}" data-title="${esc(ep.title)}" data-cover="${esc(ep.cover || '')}" data-episode="${ep.episode}" data-duration="${ep.duration}" data-date="${esc(date)}">
   <button class="pd-ep-cover" type="button" data-pd-play aria-label="播放：${esc(ep.title)}">${coverHtml}<span class="pd-ep-play" aria-hidden="true"><i></i></span></button>
   <div class="pd-ep-main">
-    <div class="pd-ep-top">${no ? `<span class="pd-ep-no">${esc(no)}</span>` : ''}<time class="pd-ep-date">${esc(date)}</time>${dur ? `<span class="pd-ep-dur">${esc(dur)}</span>` : ''}</div>
+    <div class="pd-ep-top">${no ? `<span class="pd-ep-no">${esc(no)}</span>` : ''}<time class="pd-ep-date">${esc(date)}</time>${dur ? `<span class="pd-ep-dur">${esc(dur)}</span>` : ''}${podcastStatsHtml(ep)}</div>
     <h2 class="pd-ep-title"><a class="pd-ep-link" href="${esc(podcastEpisodePath(ep.id))}">${esc(ep.title)}</a><button type="button" data-pd-play aria-label="播放：${esc(ep.title)}"><span class="pd-ep-title-ico" aria-hidden="true"></span></button></h2>
     ${ep.summary ? `<p class="pd-ep-sum">${esc(ep.summary).replace(/\n/g, '<br>')}</p>` : ''}
     <div class="pd-ep-foot">
       <button class="pd-ep-btn pd-ep-playbtn" type="button" data-pd-play><span data-pd-play-label>播放</span></button>
+      ${podcastLikeBtn(ep)}
       <a class="pd-ep-btn" href="${esc(podcastEpisodePath(ep.id))}">单集详情</a>
       <a class="pd-ep-btn" href="${esc(ep.audio)}" download>下载音频</a>
       <audio class="pd-native" controls preload="none" src="${esc(ep.audio)}"></audio>
@@ -432,11 +465,12 @@ export function podcastEpisodeContentHtml(d: PodcastEpisodeContentData): string 
   <article class="pd-ep pd-ep-single" data-pd-ep data-id="${ep.id}" data-audio="${esc(ep.audio)}" data-title="${esc(ep.title)}" data-cover="${esc(ep.cover || '')}" data-episode="${ep.episode}" data-duration="${ep.duration}" data-date="${esc(date)}">
     <button class="pd-ep-single-cover" type="button" data-pd-play aria-label="播放：${esc(ep.title)}">${coverHtml}<span class="pd-ep-play" aria-hidden="true"><i></i></span></button>
     <div class="pd-ep-main">
-      <div class="pd-ep-top">${no ? `<span class="pd-ep-no">${esc(no)}</span>` : ''}<time class="pd-ep-date">${esc(date)}</time>${dur ? `<span class="pd-ep-dur">${esc(dur)}</span>` : ''}</div>
+      <div class="pd-ep-top">${no ? `<span class="pd-ep-no">${esc(no)}</span>` : ''}<time class="pd-ep-date">${esc(date)}</time>${dur ? `<span class="pd-ep-dur">${esc(dur)}</span>` : ''}${podcastStatsHtml(ep)}</div>
       <h1 class="pd-ep-single-title">${esc(ep.title)}</h1>
       ${ep.summary ? `<p class="pd-ep-sum pd-ep-single-sum">${esc(ep.summary).replace(/\n/g, '<br>')}</p>` : ''}
       <div class="pd-ep-foot">
         <button class="pd-ep-btn pd-ep-playbtn" type="button" data-pd-play><span data-pd-play-label>播放</span></button>
+        ${podcastLikeBtn(ep)}
         <a class="pd-ep-btn" href="${esc(ep.audio)}" download>下载音频</a>
         <a class="pd-ep-btn" href="${PODCAST_PATH}">全部单集</a>
         <audio class="pd-native" controls preload="metadata" src="${esc(ep.audio)}"></audio>
@@ -522,7 +556,14 @@ export const PODCAST_CSS = `
 .pd-ep-title button:hover{color:var(--pd-accent)}
 .pd-ep.is-current .pd-ep-title button{color:var(--pd-accent)}
 .pd-ep-sum{margin:0 0 10px;font-size:13.5px;line-height:1.7;color:var(--pd-sub);word-break:break-word}
+.pd-ep-stats{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-left:auto;font-size:11.5px;color:var(--pd-sub)}
+.pd-ep-stat-n{font-weight:600;color:var(--pd-ink);font-variant-numeric:tabular-nums}
 .pd-ep-foot{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.pd .like-btn.pd-like{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border:1px solid var(--pd-line);border-radius:999px;background:var(--pd-card);font-size:12.5px;line-height:1.5;color:var(--pd-ink);cursor:pointer;transition:border-color .15s,color .15s,background .15s}
+.pd .like-btn.pd-like:hover{border-color:var(--pd-accent);color:var(--pd-accent)}
+.pd .like-btn.pd-like.liked{background:var(--pd-accent);border-color:var(--pd-accent);color:#fff}
+.pd .like-btn.pd-like.liked svg path{fill:currentColor}
+.pd .like-btn.pd-like b{font-weight:500;font-variant-numeric:tabular-nums}
 .pd-tx{margin-top:10px;border:1px solid var(--pd-line);border-radius:10px;background:var(--pd-card)}
 .pd-tx-sum{display:flex;align-items:center;gap:8px;padding:8px 12px;font-size:12.5px;line-height:1.5;color:var(--pd-ink);cursor:pointer;list-style:none;user-select:none;-webkit-user-select:none}
 .pd-tx-sum::-webkit-details-marker{display:none}

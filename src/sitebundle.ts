@@ -64,6 +64,7 @@ export const BUNDLE_TABLES = [
   'friend_links',
   'announcements',
   'podcast_episodes',
+  'podcast_listeners',
   'settings',
 ] as const
 
@@ -292,7 +293,7 @@ async function preservedImageKeys(db: SqlDb, candidates: string[]): Promise<Set<
  * 一键清空本站内容：把任何站（刚装好的新站 / 装满内容的老站）立刻变回「没有内容的站」，
  * 于是整站包可以直接导入——省掉「先手动把内容一条条删进回收站」这一步。
  *
- * 清的就是 `BUNDLE_CLEAR_TABLES`（= 包里的 11 张业务表，`settings` 除外），与 `startBundleImport`
+ * 清的就是 `BUNDLE_CLEAR_TABLES`（= 包里的 12 张业务表，`settings` 除外），与 `startBundleImport`
  * 清的是**同一份常量、同一个顺序**——两处永远不会漂移，清完必然通过空站守卫。
  * 图片也一并清：删的对象 = `collectBundleImageKeys` 收集的集合（与**整站包会打包哪些图**同一份
  * 口径：媒体库 ∪ 正文 / 封面 / 微博引用）**减去**被保留表引用的那些（见 `preservedImageKeys`：

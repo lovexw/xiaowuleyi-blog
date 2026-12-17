@@ -11,6 +11,7 @@ import {
   fmtDate,
   fmtDateCN,
 
+  fmtWeiboViews,
   footLinks,
   friendLinkApply,
   friendLinkCards,
@@ -119,7 +120,10 @@ export function home(d: HomeData): string {
     .map((p) => {
       const date = fmtDate(p.published_at)
       const meta: string[] = []
-      if (p.views > 0) meta.push((`${p.views} 次阅读`))
+      if (p.kind === 'podcast') {
+        meta.push((`${fmtWeiboViews(p.plays || 0)} 次播放`))
+        meta.push((`${fmtWeiboViews(p.listeners || 0)} 人收听`))
+      } else if (p.views > 0) meta.push((`${p.views} 次阅读`))
       if (p.commentCount) meta.push((`${p.commentCount} 条留言`))
       const dateHtml = date
         ? `<time class="wx-post-date" datetime="${date}">${date.replace(/-/g, '.')}</time>`

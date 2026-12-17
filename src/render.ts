@@ -260,6 +260,9 @@ export interface HomePostView {
   href?: string
   /** 列表徽标（如「播客 · EP.01」），主题渲染在标题/元信息行 */
   badge?: string
+  /** 播客单集统计（仅 podcast 行带）：播放次数 / 独立听众数 */
+  plays?: number
+  listeners?: number
 }
 
 /** 前台导航/文章页用的分类轻量视图 */
