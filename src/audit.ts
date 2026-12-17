@@ -116,6 +116,9 @@ const MEDIA_REF_COLUMNS: { table: string; col: string; mode: 'scan' | 'small' }[
   // tg_buffer 是待合并的 TG 相册缓冲，行数个位数且**没有 id 列**（分桶查询按 id 取行，用不了）
   { table: 'tg_buffer', col: 'content', mode: 'small' },
   { table: 'tg_buffer', col: 'images', mode: 'small' },
+  // 播客单集（2026-12）：音频与封面都是 /images/ 图床地址；不登记会被「未被引用媒体」误判可清理
+  { table: 'podcast_episodes', col: 'audio', mode: 'small' },
+  { table: 'podcast_episodes', col: 'cover', mode: 'small' },
 ]
 
 /** 改写的粒度是「表」：同一张表的多列用一条 UPDATE 一起改 */

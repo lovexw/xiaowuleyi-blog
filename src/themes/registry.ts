@@ -13,6 +13,7 @@ import type {
   WeiboQuoteView,
 } from '../render'
 import type { PostSort } from '../db'
+import type { PodcastEpisodeView } from '../podcast'
 import type { SettingsMap } from '../types'
 
 /**
@@ -215,6 +216,15 @@ export interface GuestbookData {
   count: number
 }
 
+/** 播客页（/podcast）：episodes 为已发布单集（新→旧），页面主体由 podcast.ts podcastContentHtml 渲染 */
+export interface PodcastData {
+  settings: SettingsMap
+  categories: CategoryLink[]
+  pages?: NavPage[]
+  tags?: TagCount[]
+  episodes: PodcastEpisodeView[]
+}
+
 /** 会员中心页（/member）：member 为 null 渲染登录/注册双表单（memberAuthHtml），否则渲染会员卡（memberCardHtml） */
 /**
  * 主题注册表 —— 新增主题：
@@ -238,6 +248,8 @@ export interface ThemeModule {
   page(d: PageData): string
   archives(d: ArchivesData): string
   guestbook(d: GuestbookData): string
+  /** 播客页（/podcast）：主体统一由 podcast.ts 渲染，主题只包壳 + 导航 + 页脚 + 挂 podcast.js */
+  podcast(d: PodcastData): string
 }
 
 export const THEMES: Record<string, ThemeModule> = {

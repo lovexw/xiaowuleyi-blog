@@ -10,6 +10,12 @@ import { fetchPublicResource } from './fetchsafe'
 /** 上传体积上限（手动上传与各转存链路同口径） */
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
+/** 音频上传上限（播客单集，走 /api/admin/podcast/audio 独立端点）：40MB。
+ *  取 40 而非贴近 100MB 的理由：nginx 反代 client_max_body_size 最小的一站是 50m，
+ *  留出 multipart 头部与余量；按 64kbps 口播 ≈ 80 分钟、128kbps ≈ 40 分钟。
+ *  api.ts 的 BODY_LIMIT_AUDIO_BYTES 必须比它大（预检在解析 multipart 之前） */
+export const MAX_AUDIO_UPLOAD_BYTES = 40 * 1024 * 1024
+
 /** 图片 mime → 扩展名白名单。ico 供 favicon 上传；image/jpg 是部分客户端发的
  *  非标准别名一并放行；不放行 SVG——同源直接打开 SVG 可执行脚本，有存储 XSS 风险 */
 export const IMAGE_MIMES: Record<string, string> = {
@@ -43,6 +49,117 @@ export const MIME_BY_EXT: Record<string, string> = {
   avif: 'image/avif',
   mp4: 'video/mp4',
   webm: 'video/webm',
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  ogg: 'audio/ogg',
+  wav: 'audio/wav',
+  flac: 'audio/flac',
+}
+
+/* ---------------- 音频（播客单集）：魔数识别 + mime 白名单，与图片/视频同一套「只认字节」口径 ---------------- */
+
+/** 音频 mime → 扩展名白名单（查表必须 hasOwnProperty，别直接索引） */
+export const AUDIO_MIMES: Record<string, string> = {
+  'audio/mpeg': 'mp3',
+  'audio/mp3': 'mp3',
+  'audio/mp4': 'm4a',
+  'audio/x-m4a': 'm4a',
+  'audio/m4a': 'm4a',
+  'audio/aac': 'aac',
+  'audio/ogg': 'ogg',
+  'audio/opus': 'ogg',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/wave': 'wav',
+  'audio/vnd.wave': 'wav',
+  'audio/flac': 'flac',
+  'audio/x-flac': 'flac',
+}
+
+/** 识别出的音频扩展名 → 落库 content-type（由字节反推，不信任客户端声明） */
+export const AUDIO_MIME_BY_EXT: Record<string, string> = {
+  mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  ogg: 'audio/ogg',
+  wav: 'audio/wav',
+  flac: 'audio/flac',
+}
+
+/** mime 白名单查表（hasOwnProperty 挡原型链穿透，同 imageExtOf） */
+export function audioExtOf(mime: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(AUDIO_MIMES, mime) ? AUDIO_MIMES[mime] : undefined
+}
+
+export type AudioExt = 'mp3' | 'm4a' | 'aac' | 'ogg' | 'wav' | 'flac'
+
+/** 音频魔数嗅探：MP3（ID3v2 或 MPEG 帧同步）/ M4A（ISO-BMFF ftyp）/ AAC ADTS /
+ *  OGG（Vorbis/Opus）/ WAV（RIFF+WAVE）/ FLAC。认不出一律 null（HTML/SVG/脚本伪装拒收） */
+export function sniffAudioExt(buf: ArrayBuffer): AudioExt | null {
+  const len = buf.byteLength
+  if (len < 4) return null
+  const b = new Uint8Array(buf, 0, Math.min(16, len))
+  // MP3：ID3v2 标签头
+  if (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) return 'mp3'
+  // AAC ADTS：12 位同步 0xFFF + layer 位 00（MPEG 帧同步的 layer 位非 00，正好区分）
+  if (b[0] === 0xff && (b[1] & 0xf6) === 0xf0) return 'aac'
+  // MP3 裸帧同步：0xFFE + layer 位非 00
+  if (b[0] === 0xff && (b[1] & 0xe0) === 0xe0 && (b[1] & 0x06) !== 0) return 'mp3'
+  // OGG（OggS）
+  if (b[0] === 0x4f && b[1] === 0x67 && b[2] === 0x67 && b[3] === 0x53) return 'ogg'
+  // FLAC（fLaC）
+  if (b[0] === 0x66 && b[1] === 0x4c && b[2] === 0x61 && b[3] === 0x43) return 'flac'
+  // WAV：RIFF 容器 + WAVE 格式（WEBP 同为 RIFF 但 8-11 字节是 WEBP，不会误判）
+  if (
+    len >= 12 &&
+    b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+    b[8] === 0x57 && b[9] === 0x41 && b[10] === 0x56 && b[11] === 0x45
+  )
+    return 'wav'
+  // M4A：ftyp box（偏移 4）+ major brand（M4A / M4B / M4P / F4A 及常见纯音频/通用品牌的音频容器）
+  if (len >= 12 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) {
+    const brand = String.fromCharCode(b[8], b[9], b[10], b[11]).toLowerCase()
+    if (
+      brand === 'm4a ' || brand === 'm4b ' || brand === 'm4p ' || brand === 'f4a ' ||
+      brand === 'isom' || brand === 'iso2' || brand === 'mp41' || brand === 'mp42' || brand === 'dash'
+    )
+      return 'm4a'
+  }
+  return null
+}
+
+/** 单段 Byte Range 解析（RFC 7233）：/images/* 音频播放 seek 的支撑。
+ *  返回 null = 忽略 Range 头按整份 200 回（语法不合法 / 多段 / 无 Range）；
+ *  'unsatisfiable' = 416（起止越界 / suffix=0 / 空文件）；否则返回闭区间 [start, end]。
+ *  多段 Range 直接忽略（浏览器 <audio> 与音频播放器只发单段） */
+export function parseRangeHeader(header: string | undefined, size: number): { start: number; end: number } | 'unsatisfiable' | null {
+  const h = (header || '').trim()
+  if (!h) return null
+  const m = /^bytes\s*=\s*(.+)$/i.exec(h)
+  if (!m) return null
+  const spec = m[1].trim()
+  if (!spec || spec.includes(',')) return null
+  const dm = /^(\d*)\s*-\s*(\d*)$/.exec(spec)
+  if (!dm) return null
+  const a = dm[1]
+  const b = dm[2]
+  if (a === '' && b === '') return null
+  if (a === '') {
+    // bytes=-N：最后 N 字节
+    const suffix = Number(b)
+    if (!Number.isSafeInteger(suffix)) return null
+    if (suffix <= 0 || size <= 0) return 'unsatisfiable'
+    return { start: Math.max(0, size - suffix), end: size - 1 }
+  }
+  const start = Number(a)
+  if (!Number.isSafeInteger(start)) return null
+  if (start >= size) return 'unsatisfiable'
+  if (b === '') return { start, end: size - 1 }
+  const parsedEnd = Number(b)
+  if (!Number.isSafeInteger(parsedEnd)) return null
+  if (parsedEnd < start) return null
+  return { start, end: Math.min(parsedEnd, size - 1) }
 }
 
 /** 按图床键的扩展名取 mime，认不出返回 ''（调用方保持 octet-stream）。

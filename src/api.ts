@@ -108,7 +108,8 @@ import { SITE_MODE_VALUES, siteBase, toHomePost, weiboQuoteView, type SiteMode, 
 import { suggestSearch } from './fts'
 import { sanitizeHtml } from './sanitize'
 import { cleanupUnreferenced, backfillHashes, mergeAllDuplicates, mergeDuplicate, runAudit } from './audit'
-import { imageExtOf, MAX_REMOTE_IMAGES, MAX_UPLOAD_BYTES, mediaDeleteKeys, saveUpload, sniffImageExt, sniffUploadExt, sniffVideoCodec, transferImage } from './store'
+import { imageExtOf, MAX_REMOTE_IMAGES, MAX_UPLOAD_BYTES, mediaDeleteKeys, saveUpload, sniffImageExt, sniffUploadExt, sniffVideoCodec, transferImage, AUDIO_MIME_BY_EXT, MAX_AUDIO_UPLOAD_BYTES, mimeOfKey, sniffAudioExt } from './store'
+import { getPodcastEpisodeById, listPodcastEpisodes, parsePodcastEpisodePayload, podcastEnabled } from './podcast'
 import { gateHashesOf, hashGatePassword, normalizeAccess } from './protect'
 import { generateTotpSecret, totpProvisioningUri, verifyTotp } from './totp'
 import { qrMatrix } from './qrcode'
@@ -152,6 +153,8 @@ export const api = new Hono<AppEnv>()
  * 风险（正常客户端与 curl 都带 CL），公开写端点另有限流与蜜罐在前 */
 const BODY_LIMIT_BYTES = 2 * 1024 * 1024
 const BODY_LIMIT_UPLOAD_BYTES = 30 * 1024 * 1024
+/** 播客音频上传（/api/admin/podcast/audio）：单文件上限 MAX_AUDIO_UPLOAD_BYTES=40MB，multipart 留余量 */
+const BODY_LIMIT_AUDIO_BYTES = 45 * 1024 * 1024
 /** 整站包上传（B26）：包含全部图片，可能几百 MB，单独给平台请求体上限（CF ≈100MB） */
 const BODY_LIMIT_BUNDLE_BYTES = 100 * 1024 * 1024
 /* 上传豁免路径**必须写全前缀**：api 路由挂在 /api 下（index.ts `app.route('/api', api)`），
@@ -160,6 +163,8 @@ const BODY_LIMIT_BUNDLE_BYTES = 100 * 1024 * 1024
  * 2026-10-13 站长上传 20MB 视频失败暴露：此前没有 >2MB 请求体的测试，所以一路潜伏到线上。
  * 冒烟「上传体积预检」用例守着（3MB mp4 必须 200，26MB 必须 413）。 */
 const UPLOAD_PATH_PREFIXES = ['/api/admin/upload', '/api/admin/og-image', '/api/external/weibo', '/api/admin/import/wxr']
+/** 播客音频上传：独立 45MB 档（> 40MB 单文件 + multipart 余量），同样写全前缀 */
+const AUDIO_PATH_PREFIXES = ['/api/admin/podcast/audio']
 /** 整站包上传：独立档位（比普通上传高），同样必须写全前缀 */
 const BUNDLE_PATH_PREFIXES = ['/api/admin/bundle/upload']
 api.use('*', async (c, next) => {
@@ -167,9 +172,11 @@ api.use('*', async (c, next) => {
     const p = c.req.path
     const limit = BUNDLE_PATH_PREFIXES.some((x) => p.startsWith(x))
       ? BODY_LIMIT_BUNDLE_BYTES
-      : UPLOAD_PATH_PREFIXES.some((x) => p.startsWith(x))
-        ? BODY_LIMIT_UPLOAD_BYTES
-        : BODY_LIMIT_BYTES
+      : AUDIO_PATH_PREFIXES.some((x) => p.startsWith(x))
+        ? BODY_LIMIT_AUDIO_BYTES
+        : UPLOAD_PATH_PREFIXES.some((x) => p.startsWith(x))
+          ? BODY_LIMIT_UPLOAD_BYTES
+          : BODY_LIMIT_BYTES
     const cl = Number(c.req.header('Content-Length') || '0')
     if (cl > limit) return c.text('请求体过大', 413)
   }
@@ -1375,6 +1382,125 @@ api.delete('/admin/announcements/:id', async (c) => {
   return c.json({ ok: true })
 })
 
+/* ---------------- 播客管理（独立栏目 /podcast + 订阅源 /podcast.xml，模块在 src/podcast.ts） ----------------
+ * 单集表 podcast_episodes + settings 的 6 个节目级键（podcastEnabled/Title/Description/Author/Cover/Category）。
+ * 音频与封面都走图床 /images/（saveUpload 登记 uploads）：音频用独立上传端点（40MB、魔数认格式），
+ * 封面复用 /admin/upload（图片）。每次写库成功都 purge 页面缓存（/podcast 与 /podcast.xml 都在边缘缓存
+ * 白名单里，不清副本访客最长 30 分钟看不到新单集）。栏目开关三态：'' 未启用 / '1' 启用 / '0' 显式关闭——
+ * 首次发布单集自动置 '1'，站长手动关成 '0' 后不再自动打开。 */
+
+/** 音频落库元数据：size/type 不进前端信任链，按 /images/<key> 回查 uploads 登记（RSS enclosure 用） */
+async function podcastAudioMeta(db: SqlDb, audio: string): Promise<{ size: number; mime: string }> {
+  const key = audio.startsWith('/images/') ? audio.slice('/images/'.length) : ''
+  if (!key) return { size: 0, mime: '' }
+  const row = await db.prepare('SELECT size, mime FROM uploads WHERE key = ?').bind(key).first<{ size: number; mime: string }>()
+  const size = Math.max(0, Math.floor(Number(row?.size) || 0))
+  const stored = String(row?.mime || '')
+  if (stored.startsWith('audio/')) return { size, mime: stored }
+  const byExt = mimeOfKey(key)
+  return { size, mime: byExt.startsWith('audio/') ? byExt : '' }
+}
+
+const PODCAST_SETTING_KEYS = ['podcastEnabled', 'podcastTitle', 'podcastDescription', 'podcastAuthor', 'podcastCover', 'podcastCategory'] as const
+
+api.get('/admin/podcast', async (c) => {
+  const [items, settings] = await Promise.all([listPodcastEpisodes(c.env.DB), getSettings(c.env.DB)])
+  const program: Record<string, string> = {}
+  for (const k of PODCAST_SETTING_KEYS) program[k] = String(settings[k] ?? '')
+  return c.json({ items, now: Date.now(), program, enabled: podcastEnabled(settings) })
+})
+
+api.post('/admin/podcast/audio', async (c) => {
+  if (!rateLimit(c.env, `upload:${clientIp(c.req.raw)}`, 60, 60_000)) return jsonError('上传太频繁，请稍后再试', 429)
+  const body = await c.req.parseBody().catch(() => null)
+  const file = body && typeof body === 'object' ? ((body as Record<string, unknown>)['file'] as unknown) : null
+  if (!(file instanceof File)) return jsonError('缺少文件字段 file')
+  if (file.size > MAX_AUDIO_UPLOAD_BYTES) return jsonError('音频超过 40MB 限制')
+  const buf = await file.arrayBuffer()
+  // 类型只认文件魔数（与图片/视频上传同口径）：声明成 audio 但内容是 HTML/脚本的一律拒收
+  const ext = sniffAudioExt(buf)
+  if (!ext) return jsonError('文件内容不是支持的音频格式（支持 MP3 / M4A / AAC / OGG / WAV / FLAC）')
+  const mime = AUDIO_MIME_BY_EXT[ext] || 'audio/mpeg'
+  const url = await saveUpload(c.env, buf, mime, file.name, ext)
+  return c.json({ ok: true, url, key: url.slice('/images/'.length), mime, size: buf.byteLength, ext })
+})
+
+api.post('/admin/podcast', async (c) => {
+  const p = parsePodcastEpisodePayload(await c.req.json().catch(() => null))
+  if (!p.ok) return jsonError(p.error)
+  const v = p.value
+  const now = Date.now()
+  const settings = await getSettings(c.env.DB)
+  // 首次发布单集自动启用栏目；站长显式关成 '0' 后尊重关闭态
+  if (v.status === 'published' && !settings.podcastEnabled) await saveSettings(c.env.DB, { podcastEnabled: '1' })
+  const meta = v.audio ? await podcastAudioMeta(c.env.DB, v.audio) : { size: 0, mime: '' }
+  const publishedAt = v.status === 'published' ? v.published_at || now : v.published_at || null
+  const res = await c.env.DB.prepare(
+    'INSERT INTO podcast_episodes (title, episode, summary, audio, audio_size, audio_mime, duration, cover, status, published_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  )
+    .bind(v.title, v.episode, v.summary, v.audio, meta.size, meta.mime, v.duration, v.cover, v.status, publishedAt, now, now)
+    .run()
+  c.executionCtx.waitUntil(purgePageCache(c.env.DB))
+  return c.json({ ok: true, episode: await getPodcastEpisodeById(c.env.DB, Number(res.meta.last_row_id)) })
+})
+
+api.put('/admin/podcast/:id', async (c) => {
+  const id = parseId(c.req.param('id'))
+  if (!id) return jsonError('单集不存在', 404)
+  const existing = await getPodcastEpisodeById(c.env.DB, id)
+  if (!existing) return jsonError('单集不存在', 404)
+  const raw = await c.req.json().catch(() => null)
+  if (!raw || typeof raw !== 'object') return jsonError('请求格式错误')
+  // 部分字段缺省（如只改标题/简介）时沿用已上传的音频与封面，避免前端忘带字段把已传音频清掉
+  const payload: Record<string, unknown> = { ...(raw as Record<string, unknown>) }
+  if (payload.audio === undefined) payload.audio = existing.audio
+  if (payload.cover === undefined) payload.cover = existing.cover
+  const p = parsePodcastEpisodePayload(payload)
+  if (!p.ok) return jsonError(p.error)
+  const v = p.value
+  const now = Date.now()
+  const meta = v.audio && v.audio !== existing.audio ? await podcastAudioMeta(c.env.DB, v.audio) : { size: Number(existing.audio_size) || 0, mime: String(existing.audio_mime || '') }
+  const publishedAt = v.status === 'published' ? v.published_at || existing.published_at || now : v.published_at || existing.published_at || null
+  const settings = await getSettings(c.env.DB)
+  if (v.status === 'published' && !settings.podcastEnabled) await saveSettings(c.env.DB, { podcastEnabled: '1' })
+  await c.env.DB.prepare(
+    'UPDATE podcast_episodes SET title = ?, episode = ?, summary = ?, audio = ?, audio_size = ?, audio_mime = ?, duration = ?, cover = ?, status = ?, published_at = ?, updated_at = ? WHERE id = ?'
+  )
+    .bind(v.title, v.episode, v.summary, v.audio, meta.size, meta.mime, v.duration, v.cover, v.status, publishedAt, now, id)
+    .run()
+  c.executionCtx.waitUntil(purgePageCache(c.env.DB))
+  return c.json({ ok: true, episode: await getPodcastEpisodeById(c.env.DB, id) })
+})
+
+api.post('/admin/podcast/:id/status', async (c) => {
+  const id = parseId(c.req.param('id'))
+  if (!id) return jsonError('单集不存在', 404)
+  const existing = await getPodcastEpisodeById(c.env.DB, id)
+  if (!existing) return jsonError('单集不存在', 404)
+  const body = await c.req.json<{ status?: string }>().catch(() => null)
+  const status = body?.status === 'published' || body?.status === 'draft' ? body.status : ''
+  if (!status) return jsonError('状态值不对')
+  if (status === 'published' && !String(existing.audio || '').trim()) return jsonError('发布单集前需要先上传音频')
+  const now = Date.now()
+  const publishedAt = status === 'published' ? existing.published_at || now : existing.published_at
+  const settings = await getSettings(c.env.DB)
+  if (status === 'published' && !settings.podcastEnabled) await saveSettings(c.env.DB, { podcastEnabled: '1' })
+  await c.env.DB.prepare('UPDATE podcast_episodes SET status = ?, published_at = ?, updated_at = ? WHERE id = ?')
+    .bind(status, publishedAt, now, id)
+    .run()
+  c.executionCtx.waitUntil(purgePageCache(c.env.DB))
+  return c.json({ ok: true, episode: await getPodcastEpisodeById(c.env.DB, id) })
+})
+
+api.delete('/admin/podcast/:id', async (c) => {
+  const id = parseId(c.req.param('id'))
+  if (!id) return jsonError('单集不存在', 404)
+  // 不顺手删图床文件：同一音频可能被其它单集/文章引用，孤儿媒体由「媒体体检 → 清理未引用」统一处理
+  await c.env.DB.prepare('DELETE FROM podcast_episodes WHERE id = ?').bind(id).run()
+  c.executionCtx.waitUntil(purgePageCache(c.env.DB))
+  return c.json({ ok: true })
+})
+
 /* ---------------- 分类管理 ---------------- */
 
 /** 校验并规整分类的 slug：留空则用名称本身（中文可作 slug，URL 会编码） */
@@ -2035,7 +2161,7 @@ api.put('/admin/settings', async (c) => {
       patch[key] = sanitizeHtml(v.slice(0, 100_000))
       continue
     }
-    if (key === 'faviconUrl' || key === 'avatarUrl' || key === 'ogImageDefault') {
+    if (key === 'faviconUrl' || key === 'avatarUrl' || key === 'ogImageDefault' || key === 'podcastCover') {
       // 只接受站内 /images/ 地址或 http(s) 外链，防止 javascript: 之类注入
       const u = v.trim().slice(0, 500)
       patch[key] = u.startsWith('/images/') || /^https?:\/\//i.test(u) ? u : ''
@@ -2100,6 +2226,23 @@ api.put('/admin/settings', async (c) => {
     }
     if (key === 'siteClosedMessage') {
       patch[key] = v.slice(0, 1000)
+      continue
+    }
+    if (key === 'podcastEnabled') {
+      // 三态（src/podcast.ts）：'' 未启用（首次发布单集自动置 '1'）/ '1' 启用 / '0' 显式关闭（不再自动打开）
+      patch[key] = v === '1' || v === 'true' ? '1' : v === '0' ? '0' : ''
+      continue
+    }
+    if (key === 'podcastTitle' || key === 'podcastAuthor') {
+      patch[key] = v.trim().slice(0, 60)
+      continue
+    }
+    if (key === 'podcastCategory') {
+      patch[key] = v.trim().slice(0, 80)
+      continue
+    }
+    if (key === 'podcastDescription') {
+      patch[key] = v.trim().slice(0, 1000)
       continue
     }
     if (BOOL_SETTINGS.includes(key)) {

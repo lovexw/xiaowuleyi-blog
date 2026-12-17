@@ -1,5 +1,7 @@
 import type { SettingsMap } from '../types'
-import type { AboutData, ArchivesData, GuestbookData, HomeData, LinksData, PageData, PostData, WeiboData } from './registry'
+import type { AboutData, ArchivesData, GuestbookData, HomeData, LinksData, PageData, PodcastData, PostData, WeiboData } from './registry'
+import { assetUrl } from '../assets'
+import { podcastContentHtml, podcastEnabled } from '../podcast'
 import {
   archiveListHtml,
   categoryLink,
@@ -75,7 +77,7 @@ export function home(d: HomeData): string {
     )
     .join('\n')
   return `<div class="mn-wrap">
-  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, active: d.navActive })}
+  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: d.navActive })}
   <header class="mn-header">
     <a class="mn-logo" href="/">${avatar(s)}${esc((s.siteName))}</a>
     <nav class="mn-nav">
@@ -112,7 +114,7 @@ export function post(d: PostData): string {
         .join('')}</aside>`
     : ''
   return `<div class="mn-wrap">
-  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages })}
+  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings) })}
   <header class="mn-header">
     <a class="mn-logo" href="/">← ${esc((d.settings.siteName))}</a>
   </header>
@@ -141,7 +143,7 @@ export function about(d: AboutData): string {
 /** 独立页面页（/page/:slug，slug='about' 时渲染 /about）：结构同关于我，标题由页面数据决定 */
 export function page(d: PageData): string {
   return `<div class="mn-wrap">
-  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, active: d.navActive })}
+  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: d.navActive })}
   <header class="mn-header"><a class="mn-logo" href="/">← ${esc((d.settings.siteName))}</a></header>
   <article class="mn-article">
     <h1 class="mn-title">${esc(d.title)}</h1>
@@ -155,7 +157,7 @@ export function page(d: PageData): string {
 export function archives(d: ArchivesData): string {
   const s = d.settings
   return `<div class="mn-wrap">
-  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, active: 'archives' })}
+  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: 'archives' })}
   <header class="mn-header">
     <a class="mn-logo" href="/">${esc((s.siteName))}</a>
     <nav class="mn-nav"><a class="mn-nav-link is-active" href="/archives">归档</a><a class="mn-nav-link" href="/guestbook">留言板</a><a class="mn-nav-link" href="/about">关于我</a></nav>
@@ -172,7 +174,7 @@ export function archives(d: ArchivesData): string {
 export function guestbook(d: GuestbookData): string {
   const s = d.settings
   return `<div class="mn-wrap">
-  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, active: 'guestbook' })}
+  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: 'guestbook' })}
   <header class="mn-header">
     <a class="mn-logo" href="/">${esc((s.siteName))}</a>
     <nav class="mn-nav"><a class="mn-nav-link" href="/archives">归档</a><a class="mn-nav-link is-active" href="/guestbook">留言板</a><a class="mn-nav-link" href="/about">关于我</a></nav>
@@ -197,7 +199,7 @@ export function weibo(d: WeiboData): string {
     adminName: d.adminName,
   })
   return `<div class="mn-wrap">
-  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, active: 'weibo' })}
+  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: 'weibo' })}
   <header class="mn-header">
     <a class="mn-logo" href="/">${avatar(s)}${esc((s.siteName))}</a>
     <nav class="mn-nav"><a class="mn-nav-link is-active" href="/weibo">微博</a><a class="mn-nav-link" href="/about">关于我</a></nav>
@@ -216,7 +218,7 @@ export function weibo(d: WeiboData): string {
 export function links(d: LinksData): string {
   const s = d.settings
   return `<div class="mn-wrap">
-  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, active: 'links' })}
+  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: 'links' })}
   <header class="mn-header">
     <a class="mn-logo" href="/">${avatar(s)}${esc((s.siteName))}</a>
     <nav class="mn-nav"><a class="mn-nav-link is-active" href="/links">友链</a><a class="mn-nav-link" href="/about">关于我</a></nav>
@@ -226,6 +228,18 @@ export function links(d: LinksData): string {
   </main>
   ${friendLinkApply()}
   ${foot(s, (FOOT_LINKS.home))}
+</div>`
+}
+
+/** 播客页（/podcast）：主体统一由 podcast.ts 的 .pd 组件渲染（.mn-wrap 内主色转黑白） */
+export function podcast(d: PodcastData): string {
+  const s = d.settings
+  return `<div class="mn-wrap">
+  ${siteNav({ mode: siteMode(d.settings), cls: 'mn-snav', categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: 'podcast' })}
+  <header class="mn-header"><a class="mn-logo" href="/">← ${esc(s.siteName)}</a></header>
+  ${podcastContentHtml(d)}
+  ${foot(s, FOOT_LINKS.home)}
+  <script src="${esc(assetUrl('/podcast.js'))}" defer></script>
 </div>`
 }
 

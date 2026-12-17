@@ -4,7 +4,7 @@ import { register } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { readFileSync } from 'node:fs'
 import type { ThemeModule } from '../src/themes/registry.ts'
-import type { AboutData, ArchivesData, GuestbookData, HomeData, LinksData, MemberData, PageData, RankData, WeiboData } from '../src/themes/registry.ts'
+import type { AboutData, ArchivesData, GuestbookData, HomeData, LinksData, MemberData, PageData, PodcastData, RankData, WeiboData } from '../src/themes/registry.ts'
 import type { HomePostView, MemberView, RankEntryView, WeiboItemView, ArchiveYearGroup, FriendLinkView, CategoryLink, TagCount } from '../src/render.ts'
 import type { CommentRow } from '../src/types.ts'
 import { commentsHtml, footCardHtml, friendLinkCards, headingAnchors, heatmapHtml, newSiteGuideHtml, postNeighborsHtml } from '../src/render.ts'
@@ -107,6 +107,24 @@ const weiboData = (): WeiboData => ({
   topics: [{ name: '话题', count: 1 }],
 })
 const linksData = (): LinksData => ({ settings, categories: [cat], pages, items: [friend], total: 1 })
+const podcastData = (): PodcastData => ({
+  settings,
+  categories: [cat],
+  tags,
+  pages,
+  episodes: [
+    {
+      id: 1,
+      title: '第一期',
+      episode: 1,
+      summary: '单集简介',
+      audio: '/images/u/202601/a.mp3',
+      duration: 125,
+      cover: '/images/u/202601/a.jpg',
+      published_at: TS,
+    },
+  ],
+})
 
 /** 每个页面函数的冒烟断言：能渲染 + 页脚 + 导航都在。
  *  页脚链接组按页面类型有变体（部分页面无 RSS），由各主题 foot() 公共件统一承载 */
@@ -247,6 +265,15 @@ for (const [themeId, theme] of Object.entries(THEMES as Record<string, ThemeModu
     const html = theme.links(linksData())
     checkPage(themeId, 'links', html)
     assert.ok(html.includes('example.com'))
+  })
+
+  test(`${themeId}: podcast 渲染（节目头 + 单集列表 + 订阅入口 + 播放器脚本）`, () => {
+    const html = theme.podcast(podcastData())
+    checkPage(themeId, 'podcast', html)
+    assert.ok(html.includes('data-pd-root'), `${themeId} 播客页应含播客根节点`)
+    assert.ok(html.includes('data-audio="/images/u/202601/a.mp3"'), '单集应带音频地址')
+    assert.ok(html.includes('/podcast.xml'), '播客页应有订阅地址')
+    assert.ok(html.includes('/podcast.js'), '播客页应挂播放器脚本')
   })
 
   test(`${themeId}: home 无排行挂件（榜单收敛到 /rank 页，不再占首页卡片位）`, () => {

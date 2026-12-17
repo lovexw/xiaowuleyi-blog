@@ -95,7 +95,8 @@ export function buildSitemap(
   siteUrl: string,
   categories: { slug: string; name: string; lastmod?: string }[] = [],
   pages: { slug: string; updated_at: number }[] = [],
-  weiboLastmod?: number
+  weiboLastmod?: number,
+  podcastLastmod?: number
 ): string {
   const latestPostAt = posts[0]?.updated_at || 0
   const aboutPage = pages.find((p) => p.slug === 'about')
@@ -105,6 +106,8 @@ export function buildSitemap(
     { loc: `${siteUrl}/archives`, lastmod: latestPostAt ? fmtDate(latestPostAt) : '' },
     // 纯博客模式前台隐藏了微博模块（/weibo 302 回首页），sitemap 不再收录
     ...(siteMode(settings) === 'blog' ? [] : [{ loc: `${siteUrl}/weibo`, lastmod: weiboLastmod ? fmtDate(weiboLastmod) : '' }]),
+    // 播客栏目（/podcast）：只收已发布单集的最新时间；未启用 / 无单集传 0 不收录
+    ...(podcastLastmod ? [{ loc: `${siteUrl}/podcast`, lastmod: fmtDate(podcastLastmod) }] : []),
     // 独立页面（/page/:slug）：slug 做百分号编码（中文 slug 是非 ASCII IRI）；about 走专属短链 /about
     ...pages
       .filter((p) => p.slug !== 'about')

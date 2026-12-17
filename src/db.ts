@@ -112,6 +112,16 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   // 「打开使用手册」的点击记账。两键都进 BOOL_SETTINGS 归一化，后台设置页保存全部不含它们
   onboarding: '',
   onboardingManual: '',
+  // 播客栏目（src/podcast.ts，2026-12）：独立播客页 /podcast + 订阅源 /podcast.xml。
+  // podcastEnabled 空串 = 未启用（导航不出入口、页面与订阅源 404）；首次发布单集时自动置 '1'，
+  // 后台「播客」页可随时关闭（显式 '0' 后不会再被自动打开）。
+  // 节目名/简介/主播留空分别回退站名、站点描述、站名；封面空则用站点默认卡图。
+  podcastEnabled: '',
+  podcastTitle: '',
+  podcastDescription: '',
+  podcastAuthor: '',
+  podcastCover: '',
+  podcastCategory: '',
 }
 
 /** 2026-12-14 之前的出厂页脚文案。只用于存量库的一次性替换（ensureSchema 的 footerTextMoved 块）：
@@ -1292,6 +1302,23 @@ const SCHEMA_TABLES = [
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
+  // 播客单集（src/podcast.ts）：独立播客栏目 /podcast + /podcast.xml。老库靠这里补建，
+  // 新库由 schema.sql 建（两处列定义必须逐字对应，同 announcements 口径）
+  `CREATE TABLE IF NOT EXISTS podcast_episodes (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    title        TEXT    NOT NULL,
+    episode      INTEGER NOT NULL DEFAULT 0,
+    summary      TEXT    NOT NULL DEFAULT '',
+    audio        TEXT    NOT NULL DEFAULT '',
+    audio_size   INTEGER NOT NULL DEFAULT 0,
+    audio_mime   TEXT    NOT NULL DEFAULT '',
+    duration     INTEGER NOT NULL DEFAULT 0,
+    cover        TEXT    NOT NULL DEFAULT '',
+    status       TEXT    NOT NULL DEFAULT 'draft',
+    published_at INTEGER,
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL
+  )`,
   // 访客统计日志（src/stats.ts）：只存匿名 vid 与来源域名，不进备份，保留 180 天
   `CREATE TABLE IF NOT EXISTS visit_log (
     id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1389,6 +1416,8 @@ export const SCHEMA_INDEXES = [
   'CREATE INDEX IF NOT EXISTS idx_posts_deleted ON posts (deleted_at) WHERE deleted_at IS NOT NULL',
   'CREATE INDEX IF NOT EXISTS idx_weibo_deleted ON weibo (deleted_at) WHERE deleted_at IS NOT NULL',
   'CREATE INDEX IF NOT EXISTS idx_pages_deleted ON pages (deleted_at) WHERE deleted_at IS NOT NULL',
+  // 播客公开列表 / 订阅源读法（与 schema.sql 双份登记）
+  'CREATE INDEX IF NOT EXISTS idx_podcast_feed ON podcast_episodes (status, published_at DESC, id DESC)',
   // 列表时间线排序索引（P0-1，D1 读放大优化）：ORDER BY 的 COALESCE(published_at, created_at) 与裸 published_at
   // 列结构不匹配，翻页曾全表扫描 + 临时排序；表达式与 listPosts/listWeibo 排序片段一字不差，
   // 改排序与 schema.sql / 排序处三同步（tests/feed-index.test.ts 守卫）

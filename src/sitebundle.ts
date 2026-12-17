@@ -63,6 +63,7 @@ export const BUNDLE_TABLES = [
   'uploads',
   'friend_links',
   'announcements',
+  'podcast_episodes',
   'settings',
 ] as const
 
@@ -404,6 +405,13 @@ export async function collectBundleImageKeys(db: SqlDb): Promise<string[]> {
   })
   await scanRows<{ content: string }>(db, 'pages', 'content', (p) => {
     for (const k of collectImageKeysFromHtml(p.content || '')) keys.add(k)
+  })
+  // 播客单集：音频 + 封面（都落 /images/ 图床；uploads 行缺失时也不漏打包）
+  await scanRows<{ audio: string; cover: string }>(db, 'podcast_episodes', 'audio, cover', (e) => {
+    for (const src of [e.audio, e.cover]) {
+      const k = src ? keyOf(src) : null
+      if (k) keys.add(k)
+    }
   })
 
   await scanRows<{ images: string; video: string }>(db, 'weibo', 'images, video', (w) => {

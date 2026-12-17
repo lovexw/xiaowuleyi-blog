@@ -52,7 +52,7 @@ export const PAGE_CACHE_TTL_S = 1800
 
 /** 可缓存的公开页面路由白名单：新增公开页要过一遍「这个页对匿名访客是否千人一面」 */
 const CACHEABLE_PAGE_RE =
-  /^(\/|\/tag\/[^/]+|\/category\/[^/]+|\/post\/[^/]+|\/page\/[^/]+|\/about|\/archives|\/guestbook|\/weibo|\/links|\/search)$/
+  /^(\/|\/tag\/[^/]+|\/category\/[^/]+|\/post\/[^/]+|\/page\/[^/]+|\/about|\/archives|\/guestbook|\/weibo|\/links|\/search|\/podcast)$/
 
 /**
  * 可缓存的订阅源与公开只读 API（P0-2 扩面）：URL 规整、匿名千人一面。
@@ -64,7 +64,7 @@ const CACHEABLE_PAGE_RE =
  * 过期就回源，联想本来就不需要更实时。
  */
 const CACHEABLE_DATA_RE =
-  /^(\/rss\.xml|\/rss|\/rss\/|\/feed|\/feed\/|\/feed\.xml|\/feed\/rss\.xml|\/feed\/rss|\/atom|\/atom\/|\/atom\.xml|\/index\.xml|\/feeds\/posts\/default|\/feed\.json|\/sitemap\.xml|\/llms\.txt|\/llms-full\.txt|\/api\/public\/weibo|\/api\/public\/posts|\/api\/public\/search-suggest)$/
+  /^(\/rss\.xml|\/rss|\/rss\/|\/feed|\/feed\/|\/feed\.xml|\/feed\/rss\.xml|\/feed\/rss|\/atom|\/atom\/|\/atom\.xml|\/index\.xml|\/feeds\/posts\/default|\/feed\.json|\/sitemap\.xml|\/llms\.txt|\/llms-full\.txt|\/podcast\.xml|\/api\/public\/weibo|\/api\/public\/posts|\/api\/public\/search-suggest)$/
 
 /** 列表排序白名单（render.ts HOME_SORTS 的 key + 搜索页的 SearchSort）：random 每次现生成 seed，绝不缓存。
  *  `time` 是搜索页的第二档（相关度/时间）：**必须进白名单**，否则 /search?q=x&sort=time 会被规范化成
@@ -276,12 +276,13 @@ export function imageCacheKeyFor(url: string): string | null {
   return `https://xwblog-internal.invalid/__img/${u.host}${u.pathname}`
 }
 
-/** 只有 200 的图片/视频响应才回填边缘（404 / 带 Set-Cookie 的异常响应不缓存，防负缓存）；
+/** 只有 200 的图片/视频/音频响应才回填边缘（404 / 206 切片 / 带 Set-Cookie 的异常响应不缓存，防负缓存）；
+ *  音频（播客单集，≤2MB 的小文件能进进程内副本，大文件内存层按单条上限直接跳过）与图床同一托管面；
  *  R2 无 contentType 的兜底 application/octet-stream 不在列——宁可不缓存 */
 export function isImageStorable(res: Response): boolean {
   if (res.status !== 200) return false
   if (res.headers.has('set-cookie')) return false
-  return /^(image|video)\//.test((res.headers.get('content-type') || '').split(';')[0].trim())
+  return /^(image|video|audio)\//.test((res.headers.get('content-type') || '').split(';')[0].trim())
 }
 
 type WaitUntil = { waitUntil(promise: Promise<unknown>): void }

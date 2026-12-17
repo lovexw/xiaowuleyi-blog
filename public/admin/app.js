@@ -181,6 +181,7 @@ const I = {
   plug: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3v4M15 3v4"/><path d="M6.5 7h11v3.5a5.5 5.5 0 0 1-11 0V7z"/><path d="M12 16v5"/></svg>',
   bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 9a6 6 0 1 0-12 0c0 5-2 6-2 6h16s-2-1-2-6"/><path d="M10.5 20a2 2 0 0 0 3 0"/></svg>',
   more: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="7.5" cy="7.5" r="1.7"/><circle cx="16.5" cy="7.5" r="1.7"/><circle cx="7.5" cy="16.5" r="1.7"/><circle cx="16.5" cy="16.5" r="1.7"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3M9 21h6"/></svg>',
   fold: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m14 6-6 6 6 6"/></svg>',
 }
 
@@ -207,6 +208,7 @@ const MENU = [
   { id: 'pages', href: '#/pages', label: '页面', icon: 'page', more: true },
   { id: 'links', href: '#/links', label: '友链', icon: 'link', badge: () => state.pendingLinks || 0, more: true },
   { id: 'announce', href: '#/announce', label: '公告', icon: 'bell', more: true },
+  { id: 'podcast', href: '#/podcast', label: '播客', icon: 'mic', more: true },
   { id: 'appearance', href: '#/appearance', label: '皮肤', icon: 'palette', adminOnly: true, more: true },
   { id: 'plugins', href: '#/plugins', label: '插件', icon: 'plug', adminOnly: true, more: true },
   { id: 'trash', href: '#/trash', label: '回收站', icon: 'trash', adminOnly: true, more: true },
@@ -2130,6 +2132,320 @@ function announceModal(a) {
   })
 }
 
+/* ---------------- 播客（独立栏目 /podcast + 订阅源 /podcast.xml，后端模块 src/podcast.ts） ----------------
+ * 单集管理：音频走 /api/admin/podcast/audio（40MB 上限、魔数识别），封面复用 /api/admin/upload；
+ * 节目级设置（栏目开关 / 标题 / 简介 / 作者 / 分类 / 封面）走 /api/admin/settings 的 6 个 podcast* 键。
+ * 列表行沿用公告的 cat-row / chip 样式；入口收在侧栏「更多」折叠区（不占顶部高频位）。 */
+function fmtPodcastDuration(sec) {
+  const s = Math.floor(Number(sec) || 0)
+  if (s <= 0) return ''
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const ss = s % 60
+  const p = (n) => String(n).padStart(2, '0')
+  return h > 0 ? `${h}:${p(m)}:${p(ss)}` : `${m}:${p(ss)}`
+}
+
+/** 浏览器端读音频实际时长（秒；失败返回 0，后台只用来给「时长」输入框自动填值） */
+function probeAudioDuration(file) {
+  return new Promise((resolve) => {
+    let settled = false
+    const done = (v) => {
+      if (settled) return
+      settled = true
+      resolve(v)
+    }
+    try {
+      const url = URL.createObjectURL(file)
+      const a = new Audio()
+      const fin = (v) => {
+        URL.revokeObjectURL(url)
+        done(v)
+      }
+      a.preload = 'metadata'
+      a.onloadedmetadata = () => fin(isFinite(a.duration) ? a.duration : 0)
+      a.onerror = () => fin(0)
+      setTimeout(() => fin(0), 6000)
+      a.src = url
+    } catch {
+      done(0)
+    }
+  })
+}
+
+async function viewPodcast() {
+  let d
+  try {
+    d = await api('/admin/podcast')
+  } catch (e) {
+    return handleApiErr(e)
+  }
+  const items = d.items || []
+  const prog = d.program || {}
+  const stateText = d.enabled ? '已启用' : prog.podcastEnabled === '0' ? '已关闭' : '未启用'
+  const rows = items
+    .map((ep) => {
+      const no = ep.episode > 0 ? `EP.${String(ep.episode).padStart(2, '0')}` : ''
+      const dur = fmtPodcastDuration(ep.duration)
+      const meta = [
+        ep.audio ? `${dur || '时长未知'} · ${fmtSize(ep.audio_size || 0)}` : '未上传音频',
+        fmtDateTime(ep.published_at || ep.created_at),
+      ].join(' · ')
+      return `<div class="cat-row" data-id="${ep.id}">
+      <div class="cat-main">
+        <span class="cat-name">${no ? `<span class="chip chip-gray" style="margin-right:6px;">${esc(no)}</span>` : ''}<span class="chip ${ep.status === 'published' ? 'chip-green' : 'chip-gray'}">${ep.status === 'published' ? '已发布' : '草稿'}</span><span class="an-text">${esc(ep.title)}</span></span>
+        <span class="cat-slug">${esc(meta)}</span>
+      </div>
+      <div class="post-ops">
+        <button class="btn btn-ghost btn-sm" data-act="edit">编辑</button>
+        <button class="btn btn-ghost btn-sm" data-act="toggle">${ep.status === 'published' ? '转草稿' : '发布'}</button>
+        <button class="btn btn-ghost btn-sm btn-danger" data-act="del">删除</button>
+      </div>
+    </div>`
+    })
+    .join('')
+
+  await shellView(
+    'podcast',
+    `<div class="page-head"><div><div class="page-title">播客</div><div class="page-sub">独立播客栏目：/podcast 页面 + /podcast.xml 订阅源（Apple Podcasts / 小宇宙等可订阅）；栏目状态：${esc(stateText)}${d.enabled ? '' : '（首次发布单集自动启用）'}</div></div>
+      <div style="display:flex;gap:10px;">
+        <button class="btn" id="pd-program">节目设置</button>
+        <button class="btn btn-primary" id="pd-add">新建单集</button>
+      </div>
+    </div>
+    ${
+      d.enabled
+        ? `<p class="page-sub" style="margin:-6px 0 12px;">前台入口：<a href="/podcast" target="_blank" rel="noopener">/podcast</a> · 订阅源：<a href="/podcast.xml" target="_blank" rel="noopener">/podcast.xml</a>（顶部导航已出现「播客」）</p>`
+        : ''
+    }
+    <div class="panel">${rows || '<div class="empty-box">还没有单集。<br>点「新建单集」上传一段音频，发布后栏目自动启用。</div>'}</div>
+    <p class="page-sub" style="margin-top:-4px;">发布前需先上传音频（支持 MP3 / M4A / AAC / OGG / WAV / FLAC，单文件 ≤ 40MB）；前台播放器支持拖进度、±15 秒、倍速、续播记忆与锁屏控制。</p>`
+  )
+
+  document.getElementById('pd-add').addEventListener('click', () => podcastModal(null))
+  document.getElementById('pd-program').addEventListener('click', () => podcastProgramModal(prog))
+  $app.querySelectorAll('.cat-row').forEach((row) => {
+    const id = Number(row.dataset.id)
+    const ep = items.find((x) => x.id === id)
+    row.querySelector('[data-act=edit]').addEventListener('click', () => podcastModal(ep))
+    row.querySelector('[data-act=toggle]').addEventListener('click', async () => {
+      try {
+        await api(`/admin/podcast/${id}/status`, {
+          method: 'POST',
+          body: { status: ep.status === 'published' ? 'draft' : 'published' },
+        })
+        toast(ep.status === 'published' ? '已转为草稿，前台立即隐藏' : '已发布')
+        navigate()
+      } catch (e) {
+        toast(e.message, true)
+      }
+    })
+    row.querySelector('[data-act=del]').addEventListener('click', async () => {
+      if (!(await confirmBox('删除这期单集？前台列表与 RSS 订阅源立即移除，且无法恢复。'))) return
+      try {
+        await api(`/admin/podcast/${id}`, { method: 'DELETE' })
+        toast('已删除')
+        navigate()
+      } catch (e) {
+        toast(e.message, true)
+      }
+    })
+  })
+}
+
+/** 节目级设置弹窗（podcastTitle / podcastDescription / podcastAuthor / podcastCover / podcastCategory / podcastEnabled） */
+function podcastProgramModal(prog) {
+  const p = prog || {}
+  const m = modal(`<div class="modal-head"><span>节目设置</span><button class="modal-close" data-close>×</button></div>
+    <div class="modal-body">
+      <div class="switch-row" style="margin-top:0;">
+        <div><div class="switch-label">启用播客栏目</div><div class="switch-sub">关闭后顶部导航不显示「播客」，/podcast 与 /podcast.xml 返回 404；首次发布单集会自动启用</div></div>
+        <label class="switch"><input type="checkbox" id="pp-enabled" ${p.podcastEnabled === '1' ? 'checked' : ''}><span class="track"></span></label>
+      </div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;">
+        <div class="form-item" style="min-width:200px;"><label>节目名称（留空 = 站点名）</label><input class="input" id="pp-title" maxlength="60" value="${esc(p.podcastTitle || '')}"></div>
+        <div class="form-item" style="min-width:160px;"><label>主播 / 作者（留空 = 站点名）</label><input class="input" id="pp-author" maxlength="60" value="${esc(p.podcastAuthor || '')}"></div>
+      </div>
+      <div class="form-item"><label>节目简介（显示在播客页与订阅源）</label><textarea class="textarea" id="pp-desc" maxlength="1000" rows="3">${esc(p.podcastDescription || '')}</textarea></div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;">
+        <div class="form-item" style="min-width:200px;"><label>封面地址（留空 = 站点头像 / 默认图）</label><input class="input" id="pp-cover" maxlength="500" value="${esc(p.podcastCover || '')}" placeholder="/images/… 或 https://…"></div>
+        <div class="form-item" style="min-width:160px;"><label>分类（iTunes category，可选）</label><input class="input" id="pp-cat" maxlength="80" value="${esc(p.podcastCategory || '')}" placeholder="例如：Society &amp; Culture"></div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button class="btn btn-sm" type="button" id="pp-cover-pick">上传封面</button>
+        <input type="file" id="pp-cover-file" accept="image/jpeg,image/png,image/webp,image/gif" style="display:none">
+        <span class="page-sub" id="pp-cover-state" style="margin:0;"></span>
+      </div>
+    </div>
+    <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn btn-primary" id="pp-save">保存</button></div>`)
+
+  m.mask.querySelector('#pp-cover-pick').addEventListener('click', () => m.mask.querySelector('#pp-cover-file').click())
+  m.mask.querySelector('#pp-cover-file').addEventListener('change', async (ev) => {
+    const f = ev.target.files && ev.target.files[0]
+    if (!f) return
+    const st = m.mask.querySelector('#pp-cover-state')
+    st.textContent = '上传中…'
+    try {
+      const r = await uploadFile(await compressImage(f), null)
+      m.mask.querySelector('#pp-cover').value = r.url
+      st.textContent = '已上传'
+      toast('封面上传成功')
+    } catch (e) {
+      st.textContent = ''
+      toast(e.message || '上传失败', true)
+    }
+    ev.target.value = ''
+  })
+  m.mask.querySelector('#pp-save').addEventListener('click', async () => {
+    const btn = m.mask.querySelector('#pp-save')
+    const body = {
+      podcastEnabled: m.mask.querySelector('#pp-enabled').checked ? '1' : '0',
+      podcastTitle: m.mask.querySelector('#pp-title').value.trim(),
+      podcastAuthor: m.mask.querySelector('#pp-author').value.trim(),
+      podcastDescription: m.mask.querySelector('#pp-desc').value.trim(),
+      podcastCover: m.mask.querySelector('#pp-cover').value.trim(),
+      podcastCategory: m.mask.querySelector('#pp-cat').value.trim(),
+    }
+    btn.disabled = true
+    try {
+      const r = await api('/admin/settings', { method: 'PUT', body })
+      state.settings = r.settings
+      toast('已保存')
+      m.close()
+      navigate()
+    } catch (e) {
+      toast(e.message, true)
+      btn.disabled = false
+    }
+  })
+}
+
+/** 新建 / 编辑单集弹窗（播客管理的唯一写入口） */
+function podcastModal(ep) {
+  const isNew = !ep
+  const m = modal(`<div class="modal-head"><span>${isNew ? '新建单集' : '编辑单集'}</span><button class="modal-close" data-close>×</button></div>
+    <div class="modal-body">
+      <div style="display:flex;gap:12px;flex-wrap:wrap;">
+        <div class="form-item" style="flex:2;min-width:220px;"><label>单集标题</label><input class="input" id="pd-title" maxlength="60" value="${esc(ep?.title || '')}" placeholder="这一期聊了什么"></div>
+        <div class="form-item" style="min-width:110px;max-width:130px;"><label>期号（0 = 不编号）</label><input class="input" id="pd-episode" type="number" min="0" max="9999" value="${esc(String(ep?.episode ?? 0))}"></div>
+        <div class="form-item" style="min-width:130px;max-width:170px;"><label>时长（秒，可自动识别）</label><input class="input" id="pd-duration" type="number" min="0" max="359999" value="${esc(String(ep?.duration ?? 0))}"></div>
+      </div>
+      <div class="form-item"><label>单集简介（纯文本，换行保留）</label><textarea class="textarea" id="pd-summary" maxlength="2000" rows="3">${esc(ep?.summary || '')}</textarea></div>
+      <div class="form-item"><label>音频地址（先点下方「上传音频」）</label><input class="input" id="pd-audio" maxlength="500" value="${esc(ep?.audio || '')}" placeholder="/images/u/…"></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:-6px 0 12px;">
+        <button class="btn btn-sm" type="button" id="pd-audio-pick">上传音频</button>
+        <input type="file" id="pd-audio-file" accept="audio/*,.mp3,.m4a,.aac,.ogg,.wav,.flac" style="display:none">
+        <span class="page-sub" id="pd-audio-state" style="margin:0;"></span>
+      </div>
+      ${ep?.audio ? `<audio class="pd-prev" src="${esc(ep.audio)}" controls preload="metadata" style="width:100%;max-width:420px;margin:0 0 12px;display:block;"></audio>` : ''}
+      <div class="form-item"><label>封面（可选；留空 = 节目封面）</label><input class="input" id="pd-cover" maxlength="500" value="${esc(ep?.cover || '')}" placeholder="/images/… 或 https://…"></div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:-6px 0 12px;">
+        <button class="btn btn-sm" type="button" id="pd-cover-pick">上传封面</button>
+        <input type="file" id="pd-cover-file" accept="image/jpeg,image/png,image/webp,image/gif" style="display:none">
+        <span class="page-sub" id="pd-cover-state" style="margin:0;"></span>
+      </div>
+      <div class="switch-row">
+        <div><div class="switch-label">发布</div><div class="switch-sub">关闭则保存为草稿（不上前台列表与订阅源）；发布前必须先上传音频</div></div>
+        <label class="switch"><input type="checkbox" id="pd-status" ${isNew || ep.status === 'published' ? 'checked' : ''}><span class="track"></span></label>
+      </div>
+    </div>
+    <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn btn-primary" id="pd-save">保存</button></div>`)
+
+  const audioState = m.mask.querySelector('#pd-audio-state')
+  m.mask.querySelector('#pd-audio-pick').addEventListener('click', () => m.mask.querySelector('#pd-audio-file').click())
+  m.mask.querySelector('#pd-audio-file').addEventListener('change', async (ev) => {
+    const f = ev.target.files && ev.target.files[0]
+    if (!f) return
+    if (f.size > 40 * 1024 * 1024) {
+      toast('音频超过 40MB 限制', true)
+      ev.target.value = ''
+      return
+    }
+    audioState.textContent = '上传中… 0%'
+    try {
+      const r = await uploadFile(
+        f,
+        (p) => {
+          audioState.textContent = `上传中… ${p}%`
+        },
+        'audio'
+      )
+      m.mask.querySelector('#pd-audio').value = r.url
+      audioState.textContent = `${f.name} · ${fmtSize(r.size)} · 已上传`
+      const dur = await probeAudioDuration(f)
+      const durInput = m.mask.querySelector('#pd-duration')
+      if (dur > 0 && !Number(durInput.value)) durInput.value = String(Math.round(dur))
+      const prev = m.mask.querySelector('audio.pd-prev')
+      if (prev) {
+        prev.src = r.url
+      } else {
+        const a = document.createElement('audio')
+        a.className = 'pd-prev'
+        a.src = r.url
+        a.controls = true
+        a.preload = 'metadata'
+        a.style.cssText = 'width:100%;max-width:420px;margin:0 0 12px;display:block;'
+        audioState.parentNode.parentNode.insertBefore(a, audioState.parentNode.nextSibling)
+      }
+    } catch (e) {
+      audioState.textContent = ''
+      toast(e.message || '上传失败', true)
+    }
+    ev.target.value = ''
+  })
+
+  const coverState = m.mask.querySelector('#pd-cover-state')
+  m.mask.querySelector('#pd-cover-pick').addEventListener('click', () => m.mask.querySelector('#pd-cover-file').click())
+  m.mask.querySelector('#pd-cover-file').addEventListener('change', async (ev) => {
+    const f = ev.target.files && ev.target.files[0]
+    if (!f) return
+    coverState.textContent = '上传中…'
+    try {
+      const r = await uploadFile(await compressImage(f), null)
+      m.mask.querySelector('#pd-cover').value = r.url
+      coverState.textContent = '已上传'
+      toast('封面上传成功')
+    } catch (e) {
+      coverState.textContent = ''
+      toast(e.message || '上传失败', true)
+    }
+    ev.target.value = ''
+  })
+
+  m.mask.querySelector('#pd-save').addEventListener('click', async () => {
+    const btn = m.mask.querySelector('#pd-save')
+    const title = m.mask.querySelector('#pd-title').value.trim()
+    if (!title) {
+      toast('单集标题不能为空', true)
+      return
+    }
+    const body = {
+      title,
+      episode: Number(m.mask.querySelector('#pd-episode').value) || 0,
+      duration: Number(m.mask.querySelector('#pd-duration').value) || 0,
+      summary: m.mask.querySelector('#pd-summary').value.trim(),
+      audio: m.mask.querySelector('#pd-audio').value.trim(),
+      cover: m.mask.querySelector('#pd-cover').value.trim(),
+      status: m.mask.querySelector('#pd-status').checked ? 'published' : 'draft',
+    }
+    if (body.status === 'published' && !body.audio) {
+      toast('发布单集前需要先上传音频', true)
+      return
+    }
+    btn.disabled = true
+    try {
+      if (isNew) await api('/admin/podcast', { method: 'POST', body })
+      else await api(`/admin/podcast/${ep.id}`, { method: 'PUT', body })
+      toast('已保存')
+      m.close()
+      navigate()
+    } catch (e) {
+      toast(e.message, true)
+      btn.disabled = false
+    }
+  })
+}
+
 /* ---------------- 回收站（文章 / 微博 / 页面软删统一管理，30 天后自动彻底清除） ---------------- */
 const TRASH_TYPE_LABEL = { post: '文章', weibo: '微博', page: '页面' }
 
@@ -2401,9 +2717,15 @@ async function viewMedia() {
   const grid = d.items
     .map((u) => {
       const isVideo = u.mime.startsWith('video/')
-      return `<div class="media-item" data-key="${esc(u.key)}" data-url="${esc(u.url)}">
+      const isAudio = u.mime.startsWith('audio/')
+      const thumb = isVideo
+        ? `<video src="${esc(u.url)}" muted></video>`
+        : isAudio
+          ? `<div style="display:flex;align-items:center;justify-content:center;width:100%;height:100%;font-size:30px;color:#9c968d;background:#f3f1ec;">♪</div>`
+          : `<div style="background-image:url('${esc(u.url)}');width:100%;height:100%;background-size:cover;background-position:center;"></div>`
+      return `<div class="media-item" data-key="${esc(u.key)}" data-url="${esc(u.url)}" data-mime="${esc(u.mime)}">
       <div class="media-thumb">
-        ${isVideo ? `<video src="${esc(u.url)}" muted></video>` : `<div style="background-image:url('${esc(u.url)}');width:100%;height:100%;background-size:cover;background-position:center;"></div>`}
+        ${thumb}
       </div>
       <div class="media-info">
         <div class="media-name" title="${esc(u.name)}">${esc(u.name || u.key)}</div>
@@ -2434,10 +2756,13 @@ async function viewMedia() {
 
   document.getElementById('media-audit').addEventListener('click', openMediaAudit)
   document.getElementById('media-upload').addEventListener('click', () => {
-    pickFiles('image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm', false, async (files) => {
+    pickFiles('image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,audio/mpeg,audio/mp4,audio/aac,audio/ogg,audio/wav,audio/flac,.mp3,.m4a,.aac,.ogg,.wav,.flac', false, async (files) => {
       if (!files[0]) return
+      const f = files[0]
+      const isAudio = f.type.startsWith('audio/') || /\.(mp3|m4a|aac|ogg|flac|wav)$/i.test(f.name || '')
       try {
-        await uploadFile(await compressImage(files[0]), null)
+        // 音频走播客音频端点（40MB、魔数校验）；图片/视频仍走图床上传（图片先压缩）
+        await uploadFile(isAudio ? f : await compressImage(f), null, isAudio ? 'audio' : undefined)
         toast('上传成功')
         navigate()
       } catch (e) {
@@ -2448,10 +2773,11 @@ async function viewMedia() {
   $app.querySelectorAll('.media-item').forEach((item) => {
     item.addEventListener('click', async () => {
       const key = item.dataset.key
+      const isAudio = String(item.dataset.mime || '').startsWith('audio/')
       const m = modal(`<div class="modal-head"><span>文件详情</span><button class="modal-close" data-close>×</button></div>
         <div class="modal-body">
           <div style="background:#f6f6f6;border-radius:8px;overflow:hidden;margin-bottom:14px;display:flex;align-items:center;justify-content:center;max-height:300px;">
-            <img src="${esc(item.dataset.url)}" style="max-width:100%;max-height:300px;">
+            ${isAudio ? `<audio src="${esc(item.dataset.url)}" controls preload="metadata" style="width:100%;"></audio>` : `<img src="${esc(item.dataset.url)}" style="max-width:100%;max-height:300px;">`}
           </div>
           <label class="auth-field" style="margin-bottom:10px;"><label>访问地址</label><input class="input" id="mi-url" readonly value="${esc(item.dataset.url)}"></label>
         </div>
@@ -4562,10 +4888,11 @@ function videoThumbHtml(v) {
   return `<video src="${esc(v.url)}"${poster} muted playsinline preload="metadata"></video>`
 }
 
-function uploadFile(file, onProgress) {
+function uploadFile(file, onProgress, kind) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', '/api/admin/upload')
+    // kind='audio'：播客音频独立端点（/api/admin/upload 只收图片/视频，音频会被魔数门拒收）
+    xhr.open('POST', kind === 'audio' ? '/api/admin/podcast/audio' : '/api/admin/upload')
     xhr.responseType = 'json'
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100))
@@ -4635,6 +4962,7 @@ async function navigate() {
     else if (name === 'weibo') await viewWeibo()
     else if (name === 'links') await viewLinks()
     else if (name === 'announce') await viewAnnounce()
+    else if (name === 'podcast') await viewPodcast()
     else if (name === 'pages') await viewPages()
     else if (name === 'trash') await viewTrash()
     else if (name === 'comments') await viewComments()

@@ -72,6 +72,7 @@ import { clampInt, esc, excerpt, siteVisibleCutoff, weiboVisibleCutoff } from '.
 import { analyticsOrigin, breadcrumbJsonLd, contentSignalValue, isSpeculativeRequest, readAiPolicy } from './seo'
 import { needsFontSrc } from './skinpack'
 import { ANNOUNCE_CSS, type AnnounceBar } from './announce'
+import { listPublishedPodcastEpisodes, podcastDescriptionOf, podcastEnabled, podcastTitleOf, podcastView, PODCAST_CSS, PODCAST_PATH } from './podcast'
 
 type C = Context<{ Bindings: Env; Variables: { user: SessionUser | null; announce?: AnnounceBar } }>
 
@@ -946,6 +947,43 @@ export async function renderArchive(c: C): Promise<Response> {
       title: '归档',
       description: `${settings.siteName}的全部文章归档，共 ${rows.length} 篇，按年份回顾每一个阶段的写作`,
       path: '/archives',
+      origin: new URL(c.req.url).origin,
+      body: html,
+    }))
+  )
+}
+
+/** 播客页（/podcast）：独立播客栏目——节目头图 + 已发布单集列表，主体由 src/podcast.ts 渲染，
+ *  持久底部播放器由主题末尾挂的 public/podcast.js 接管。栏目未启用一律 404（不透露存在性）。
+ *  页面 CSS = 主题 CSS + PODCAST_CSS（只在本页多带，其它页字节不变）；Cache-Control no-cache
+ *  同其它主题页（边缘副本由 pagecache 白名单 /podcast 管）。 */
+export async function renderPodcast(c: C): Promise<Response> {
+  const settings = await getSettings(c.env.DB)
+  baseHeaders(c, settings)
+  if (!podcastEnabled(settings)) return renderNotFound(c)
+  const theme = getTheme(settings.theme)
+  const [rows, categories, tags, pages] = await Promise.all([
+    listPublishedPodcastEpisodes(c.env.DB),
+    navCategories(c),
+    navTags(c),
+    navPages(c),
+  ])
+  const episodes = rows.map(podcastView).filter((e): e is NonNullable<ReturnType<typeof podcastView>> => !!e)
+  const html = theme.podcast({
+    settings,
+    categories,
+    tags,
+    pages,
+    episodes,
+  })
+  c.header('Cache-Control', 'no-cache')
+  return c.html(
+    page(pageOpts(c, {
+      settings,
+      css: theme.css + PODCAST_CSS,
+      title: podcastTitleOf(settings),
+      description: podcastDescriptionOf(settings) || `${settings.siteName}的播客`,
+      path: PODCAST_PATH,
       origin: new URL(c.req.url).origin,
       body: html,
     }))

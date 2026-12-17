@@ -49,6 +49,7 @@ async function setup() {
     CREATE TABLE friend_links (id INTEGER PRIMARY KEY AUTOINCREMENT, icon TEXT NOT NULL DEFAULT '');
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '');
     CREATE TABLE tg_buffer (media_group_id TEXT, content TEXT DEFAULT '', images TEXT DEFAULT '');
+    CREATE TABLE podcast_episodes (id INTEGER PRIMARY KEY AUTOINCREMENT, audio TEXT NOT NULL DEFAULT '', cover TEXT NOT NULL DEFAULT '');
   `)
   return db
 }

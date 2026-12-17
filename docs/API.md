@@ -254,6 +254,23 @@ AI 可获取面（`src/llms.ts`，`text/plain; charset=utf-8`，`public, max-age
 
 `content` ≤ 300 字（纯文本，换行保留）；`kind=long` 长期公告常驻顶部（灰调），`kind=temp` 临时通知暖色高亮、可按时间自动出现 / 消失；`level=warn` 是「重要提醒」配色；`starts_at` / `ends_at` 为毫秒时间戳，`0` = 立即生效 / 不自动结束（`ends_at` 必须晚于 `starts_at`）；`link_url` 只收 `http(s)` 与站内 `/` 开头地址，`link_text` ≤ 30 字、留空用「查看详情」。未传 `status` 一律落 `draft`（直连接口不会误发到前台）。前台同一页最多展示 3 条，临时通知优先；公告条是 SSR 进页面骨架的（`<body>` 第一个子元素），每次写库都会自动清理页面边缘缓存。
 
+### 播客（单集 / 音频上传 / 节目设置）
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/admin/podcast` | 单集列表（含草稿，附 `now`、`program` 节目级 6 键与 `enabled`） |
+| POST | `/api/admin/podcast/audio` | multipart 上传音频（字段 `file`），限 MP3 / M4A / AAC / OGG / WAV / FLAC，≤ 40MB，只认文件魔数；返回 `{url, key, mime, size, ext}` |
+| POST | `/api/admin/podcast` | 新建单集（发布态必须有音频；首次发布自动启用栏目） |
+| PUT | `/api/admin/podcast/:id` | 编辑单集（整体覆盖；缺省 `audio` / `cover` 时沿用原值） |
+| POST | `/api/admin/podcast/:id/status` | Body `{status: "published"\|"draft"}`，发布 / 转草稿 |
+| DELETE | `/api/admin/podcast/:id` | 删除（不删图床文件，孤儿媒体由媒体体检清理） |
+
+```json
+{ "title": "第一期", "episode": 1, "summary": "简介", "audio": "/images/u/202601/xxx.mp3",
+  "cover": "/images/u/202601/xxx.jpg", "duration": 125, "status": "published", "published_at": 0 }
+```
+
+`title` ≤ 60 字；`summary` ≤ 2000 字（纯文本，换行保留）；`audio` 只收站内 `/images/` 地址（先经上传端点拿到），`cover` 收站内 `/images/` 或 `http(s)`；`episode` 0-9999（0 = 不编号），`duration` 0-359999 秒；`status=published` 必须带音频。`audio_size` / `audio_mime` 由服务端回查 uploads 登记落库，不信客户端；RSS 的 `enclosure` 用这两个值。节目级设置（`podcastEnabled` 三态 `'' | '1' | '0'`、`podcastTitle`、`podcastDescription`、`podcastAuthor`、`podcastCover`、`podcastCategory`）走 `PUT /api/admin/settings`。公开面：`/podcast`（栏目未启用 404）、`/podcast.xml`（iTunes RSS，未启用 404）、`/images/*` 支持单段 Range（206 / 416，音频续播拖动进度）。
+
 ### 分类
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |

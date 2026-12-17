@@ -1,6 +1,8 @@
 import type { SettingsMap } from '../types'
 import type { PostSort } from '../db'
-import type { AboutData, ArchivesData, GuestbookData, HomeData, LinksData, PageData, PostData, WeiboData } from './registry'
+import type { AboutData, ArchivesData, GuestbookData, HomeData, LinksData, PageData, PodcastData, PostData, WeiboData } from './registry'
+import { assetUrl } from '../assets'
+import { podcastContentHtml, podcastEnabled } from '../podcast'
 import {
   archiveListHtml,
   categoryLink,
@@ -142,7 +144,7 @@ export function home(d: HomeData): string {
 
   const side = homeSide(d)
   return `<div class="wx-page${side ? ' wx-page-wide' : ''}">
-  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, active: d.navActive })}
+  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: d.navActive })}
   <header class="wx-masthead">
     ${avatar(s)}
     <h1 class="wx-masthead-name">${esc((s.siteName))}</h1>
@@ -218,7 +220,7 @@ export function post(d: PostData): string {
   const side = `${tocCard}${sideCard(('文章信息'), '', `<div class="wx-side-rows">${infoRows}</div>`)}`
 
   return `<div class="wx-article wx-article-wide">
-  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages })}
+  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings) })}
   <div class="wx-cols"><div class="wx-maincol">
   <h1 class="wx-title">${esc(p.title)}</h1>
   <div class="wx-meta">
@@ -249,7 +251,7 @@ export function post(d: PostData): string {
 
 export function about(d: AboutData): string {
   return `<div class="wx-article">
-  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, active: d.navActive })}
+  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: d.navActive })}
   <h1 class="wx-title">关于我</h1>
   <div class="wx-meta"><a class="wx-meta-avatar" href="/" aria-label="返回首页">${avatar(d.settings)}</a>
     <div class="wx-meta-main"><a class="wx-account" href="/">${esc((d.settings.siteName))}</a></div>
@@ -262,7 +264,7 @@ export function about(d: AboutData): string {
 /** 独立页面页（/page/:slug，slug='about' 时渲染 /about）：结构同关于我，标题由页面数据决定 */
 export function page(d: PageData): string {
   return `<div class="wx-article">
-  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, active: d.navActive })}
+  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: d.navActive })}
   <h1 class="wx-title">${esc(d.title)}</h1>
   <article class="rich">${d.contentHtml}</article>
   ${foot(d.settings, footLinksFor(d.settings).about)}
@@ -273,7 +275,7 @@ export function page(d: PageData): string {
 export function archives(d: ArchivesData): string {
   const s = d.settings
   return `<div class="wx-page">
-  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, active: 'archives' })}
+  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: 'archives' })}
   <header class="wb-page-head">
     <h1 class="wb-page-title">归档</h1>
     <p class="wb-page-sub">${d.total > 0 ? (`写下的每一篇 · 共 ${d.total} 篇`) : '写下的每一篇都会收进这里'}${yearStatsSuffix(d.yearStats)}</p>
@@ -288,7 +290,7 @@ export function archives(d: ArchivesData): string {
 export function guestbook(d: GuestbookData): string {
   const s = d.settings
   return `<div class="wx-page">
-  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, active: 'guestbook' })}
+  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: 'guestbook' })}
   <header class="wb-page-head">
     <h1 class="wb-page-title">留言板</h1>
     <p class="wb-page-sub">${d.count > 0 ? (`已有 ${d.count} 条留言 · 随便聊聊`) : '想说点什么，就在这里写下来'}</p>
@@ -311,7 +313,7 @@ export function weibo(d: WeiboData): string {
     adminName: d.adminName,
   })
   return `<div class="wx-page">
-  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, active: 'weibo' })}
+  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: 'weibo' })}
   <header class="wb-page-head">
     <h1 class="wb-page-title">微博</h1>
     <p class="wb-page-sub">${d.topic ? (`话题 #${esc(d.topic)} · 共 ${d.total} 条`) : d.total > 0 ? (`随手记 · 共 ${d.total} 条`) : '随手记，想写就写'}</p>
@@ -330,7 +332,7 @@ export function weibo(d: WeiboData): string {
 export function links(d: LinksData): string {
   const s = d.settings
   return `<div class="wx-page">
-  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, active: 'links' })}
+  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: 'links' })}
   <header class="wb-page-head">
     <h1 class="wb-page-title">友情链接</h1>
     <p class="wb-page-sub">${d.total > 0 ? (`朋友站点 · 共 ${d.total} 个`) : '和朋友交换链接的地方'}</p>
@@ -340,6 +342,17 @@ export function links(d: LinksData): string {
   </main>
   ${friendLinkApply()}
   ${foot(s, footLinksFor(s).archive)}
+</div>`
+}
+
+/** 播客页（/podcast）：主体统一由 podcast.ts 的 .pd 组件渲染，主题只包壳、导航与页脚 */
+export function podcast(d: PodcastData): string {
+  const s = d.settings
+  return `<div class="wx-page">
+  ${siteNav({ mode: siteMode(d.settings), cls: 'wx-snav', compact: true, sticky: true, categories: d.categories, tags: d.tags, pages: d.pages, podcast: podcastEnabled(d.settings), active: 'podcast' })}
+  ${podcastContentHtml(d)}
+  ${foot(s, footLinksFor(s).archive)}
+  <script src="${esc(assetUrl('/podcast.js'))}" defer></script>
 </div>`
 }
 

@@ -200,6 +200,28 @@ CREATE TABLE IF NOT EXISTS announcements (
   updated_at INTEGER NOT NULL
 );
 
+-- 播客单集（src/podcast.ts，2026-12）：独立播客栏目 /podcast 与订阅源 /podcast.xml。
+-- 音频与封面经 /api/admin/podcast/audio、/api/admin/upload 落图床（uploads 登记），
+-- 同属 /images/ 公开面：媒体体检 / 备份 / 整站包 / 一键清空内容都登记了这张表。
+-- status 只有 published / draft 两态（不走回收站，删除即删行；音频留在媒体库）。
+CREATE TABLE IF NOT EXISTS podcast_episodes (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  title        TEXT    NOT NULL,
+  episode      INTEGER NOT NULL DEFAULT 0,       -- 期号（0 = 不编号），前台与 RSS 显示 EP.xx
+  summary      TEXT    NOT NULL DEFAULT '',      -- 单集简介（纯文本，保留换行）
+  audio        TEXT    NOT NULL DEFAULT '',      -- 音频站内地址 /images/u/…（草稿可为空）
+  audio_size   INTEGER NOT NULL DEFAULT 0,       -- 音频字节数（RSS enclosure length 必填）
+  audio_mime   TEXT    NOT NULL DEFAULT '',      -- audio/mpeg 等（RSS enclosure type）
+  duration     INTEGER NOT NULL DEFAULT 0,       -- 时长（秒，0 = 未识别）
+  cover        TEXT    NOT NULL DEFAULT '',      -- 单集封面（空 = 用节目封面）
+  status       TEXT    NOT NULL DEFAULT 'draft', -- published | draft
+  published_at INTEGER,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL
+);
+-- 公开列表与订阅源读法：WHERE status='published' ORDER BY published_at DESC, id DESC
+CREATE INDEX IF NOT EXISTS idx_podcast_feed ON podcast_episodes (status, published_at DESC, id DESC);
+
 -- Telegram 相册缓冲：一次多选会拆成多条消息（同一 media_group_id），
 -- 先逐条写入这里（图片已转存 R2），几秒没有新图后合并发布成一条微博并清空
 CREATE TABLE IF NOT EXISTS tg_buffer (

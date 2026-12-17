@@ -285,7 +285,8 @@ export interface NavPage {
  * mode 传站点模式（siteMode(settings)）：纯博客隐藏「微博」，纯微博把「微博」提为首位并隐藏
  * 归档/分类话题/随机等博客专属模块（未传按博客+微博处理，兼容第三方主题）。
  * 分类与标签收进同一折叠菜单（标签可能很多，菜单内部滚动），
- * active 传 'home' / 'weibo' / 'archives' / 'guestbook' / 'links' / 'about' / 分类 slug / 'tag:标签名' / 'p:页面slug'。
+ * active 传 'home' / 'weibo' / 'archives' / 'podcast' / 'guestbook' / 'links' / 'about' / 分类 slug / 'tag:标签名' / 'p:页面slug'。
+ * podcast 传 settings.podcastEnabled === '1'（播客栏目开启才出入口；未启用不出、四种站点模式都吃同一开关）。
  */
 export function siteNav(o: {
   cls: string
@@ -294,6 +295,8 @@ export function siteNav(o: {
   tags?: TagCount[]
   pages?: NavPage[]
   active?: string
+  /** 播客栏目入口（src/podcast.ts）：开启时才渲染「播客」导航项 */
+  podcast?: boolean
   /** compact 布局（主题逐个试点）：主条去微博（首页微博流自带「全部 →」入口），随机降级到主题页脚 */
   compact?: boolean
   /** 吸顶导航（wechat 先行）：输出 data-xw-nav-sticky 标记，site.js 据此做下滚收起/上滑浮现（阅读工具条联动） */
@@ -333,6 +336,7 @@ export function siteNav(o: {
     return `<nav class="${o.cls}"${o.sticky ? ' data-xw-nav-sticky' : ''} aria-label="站点导航">
   ${homeItem || weiboItem}
   ${m === 'weibo' ? '' : item('/archives', ('归档'), o.active === 'archives')}
+  ${o.podcast ? item('/podcast', ('播客'), o.active === 'podcast') : ''}
   ${m === 'weibo' ? '' : drop}
   ${(o.pages || []).map((p) => item(p.href, p.title, o.active === p.key)).join('')}
   ${item('/about', ('关于我'), o.active === 'about')}
@@ -345,6 +349,7 @@ export function siteNav(o: {
   ${homeItem || weiboItem}
   ${m === 'weibo' ? '' : weiboItem}
   ${m === 'weibo' ? '' : item('/archives', ('归档'), o.active === 'archives')}
+  ${o.podcast ? item('/podcast', ('播客'), o.active === 'podcast') : ''}
   ${item('/guestbook', ('留言板'), o.active === 'guestbook')}
   ${m === 'weibo' ? '' : drop}
   ${item('/links', ('友情链接'), o.active === 'links')}

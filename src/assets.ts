@@ -44,6 +44,7 @@ export function assetUrl(path: string): string {
 export const VERSIONED_ASSET_PATHS = [
   '/site.js',
   '/share-card.js',
+  '/podcast.js',
   '/admin/app.js',
   '/admin/editor.js',
   '/admin/emoji.js',

@@ -11,7 +11,8 @@ import { buildLlmsFullTxt, buildLlmsStub, buildLlmsTxt } from './llms'
 import { goPageHtml, isTrustedOutHost } from './outlink'
 import { htmlEtagMiddleware } from './html-etag'
 import { imageCacheMatch, imageCachePut, pageCacheMiddleware } from './pagecache'
-import { renderAbout, renderArchive, renderCategory, renderGuestbook, renderHome, renderLinks, renderNotFound, renderPage, renderPost, renderSearch, renderWeibo } from './pages'
+import { renderAbout, renderArchive, renderCategory, renderGuestbook, renderHome, renderLinks, renderNotFound, renderPage, renderPodcast, renderPost, renderSearch, renderWeibo } from './pages'
+import { buildPodcastRss, getPodcastLastmod, listPublishedPodcastEpisodes, podcastEnabled, PODCAST_RSS_PATH } from './podcast'
 import { canEverUnlock, gateHashesOf, GATE_COOKIE, GATE_TTL_MS, mergeGateCookie, normalizeAccess, verifyGatePassword, type GateLevel } from './protect'
 import { installedManifest, pluginFileKey, readInstalled } from './pluginpkg'
 import { buildJsonFeed, buildRss, buildSitemap } from './rss'
@@ -19,7 +20,7 @@ import { siteBase } from './render'
 import { buildRobotsTxt, contentSignalValue, indexNowKeyOk, readAiPolicy } from './seo'
 import { pluginConfig } from './hooks'
 import { purgeVisits } from './stats'
-import { mimeOfKey, variantBaseKey } from './store'
+import { mimeOfKey, parseRangeHeader, variantBaseKey } from './store'
 import { purgeTrash } from './trash'
 import { recountWeiboCount, refreshFootStats, refreshOnThisDay } from './db'
 import type { Env, SessionUser, SqlDb } from './types'
@@ -110,7 +111,7 @@ type PublicHandler = (c: Context<{ Bindings: Env; Variables: { user: SessionUser
  * 边缘缓存命中时中间件根本不执行，也就不查库；/api、/admin、订阅源、.md 镜像、
  * 404 都不挂（它们不走主题页壳）。公告写操作在 api.ts 里 purge 页面缓存，
  * 起止时间边界另由 pageOpts 的 X-Page-TTL 夹住边缘副本有效期（见 announce.ts 文件头） */
-const ANNOUNCE_PATHS = ['/', '/tag/:tag', '/category/:slug', '/post/:slug', '/page/:slug', '/about', '/archives', '/guestbook', '/weibo', '/links', '/search']
+const ANNOUNCE_PATHS = ['/', '/tag/:tag', '/category/:slug', '/post/:slug', '/page/:slug', '/about', '/archives', '/guestbook', '/weibo', '/links', '/search', '/podcast']
 for (const path of ANNOUNCE_PATHS) {
   app.use(path, async (c, next) => {
     c.set('announce', await announceBarFor(c.env.DB, Date.now()))
@@ -135,6 +136,20 @@ app.get('/guestbook', renderGuestbook)
 app.get('/weibo', (c) => renderWeibo(c))
 app.get('/links', renderLinks)
 app.get('/search', renderSearch)
+app.get('/podcast', renderPodcast)
+
+// 播客订阅源（/podcast.xml，Apple Podcasts / 小宇宙等通用 iTunes RSS）：未启用栏目一律 404
+// （与 /podcast 页面同口径）；闭站中间件同样覆盖。缓存头同 RSS（600s，边缘缓存白名单另有 /podcast.xml）
+app.get(PODCAST_RSS_PATH, async (c) => {
+  const settings = await getSettings(c.env.DB)
+  if (!podcastEnabled(settings)) return c.text('Not found', 404)
+  const rows = await listPublishedPodcastEpisodes(c.env.DB)
+  const siteUrl = siteBase(settings, new URL(c.req.url).origin)
+  c.header('Content-Type', 'application/rss+xml; charset=utf-8')
+  c.header('Cache-Control', 'public, max-age=600')
+  setSignalHeader(c, settings)
+  return c.body(buildPodcastRss(settings, rows, siteUrl))
+})
 
 // 随机来一篇：从已发布文章里随机挑一篇跳过去（加密文章不进随机池——落上去就是一堵密码墙）
 app.get('/random', async (c) => {
@@ -271,13 +286,15 @@ function setSignalHeader(c: Context<{ Bindings: Env; Variables: { user: SessionU
 
 app.get('/sitemap.xml', async (c) => {
   const settings = await getSettings(c.env.DB)
-  const [posts, categories, catLastmod, pages, wbLastmod] = await Promise.all([
+  const [posts, categories, catLastmod, pages, wbLastmod, podcastLastmod] = await Promise.all([
     listSitemapPosts(c.env.DB, siteVisibleCutoff(settings)),
     listCategories(c.env.DB),
     listSitemapCategoryLastmod(c.env.DB),
     listSitemapPages(c.env.DB),
     // 微博窗口只管微博：/weibo 条目的 lastmod 同样按游客口径收口（文章窗口与微博窗口已分列）
     listWeiboLastmod(c.env.DB, weiboVisibleCutoff(settings)),
+    // 播客栏目未启用不收录；启用且有已发布单集时带最新单集时间
+    podcastEnabled(settings) ? getPodcastLastmod(c.env.DB) : Promise.resolve(0),
   ])
   const siteUrl = siteBase(settings, new URL(c.req.url).origin)
   const lastmodBySlug = new Map(catLastmod.map((r) => [r.slug, r.lastmod]))
@@ -294,7 +311,8 @@ app.get('/sitemap.xml', async (c) => {
         return { ...cat, lastmod: ts ? fmtDate(ts) : '' }
       }),
       pages,
-      wbLastmod || undefined
+      wbLastmod || undefined,
+      podcastLastmod || undefined
     )
   )
 })
@@ -420,12 +438,42 @@ app.get('/images/*', async (c) => {
   const cacheControl = fellBack
     ? 'public, max-age=300'
     : obj.httpMetadata?.cacheControl || 'public, max-age=31536000, immutable'
+  // Range（<audio>/<video> 拖动进度条）：单段 bytes= 解析在 store.parseRangeHeader——多段/非法头
+  // 按 RFC 忽略、退回整份 200；越界回 416 + Content-Range: bytes */size。切片走 BlobStore.get
+  // 的 range 选项（r2disk/r2s3 原生支持），不把整段音频读进内存。206 非 200 不进图床边缘缓存
+  // （isImageStorable 只收 200），切片副本不会顶掉整份 immutable 副本；Accept-Ranges 全量声明。
+  const size = Number(obj.size) || 0
+  let range: { start: number; end: number } | null = null
+  const rangeHeader = c.req.header('Range')
+  if (rangeHeader) {
+    const parsed = parseRangeHeader(rangeHeader, size)
+    if (parsed === 'unsatisfiable') {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          'Content-Range': `bytes */${size}`,
+          'Cache-Control': cacheControl,
+          'X-Content-Type-Options': 'nosniff',
+        },
+      })
+    }
+    range = parsed
+  }
   if (obj.httpEtag && c.req.header('If-None-Match') === obj.httpEtag) {
     return new Response(null, {
       status: 304,
       // 304 也要带缓存指令：浏览器拿 304 续用本地副本时需要知道 TTL
       headers: { ETag: obj.httpEtag, 'Cache-Control': cacheControl, 'X-Content-Type-Options': 'nosniff' },
     })
+  }
+  // 切片对象：range 命中时按字节区间重新 get 一份（同一 key，元数据沿用上面 obj）
+  let body: ReadableStream = obj.body
+  let status = 200
+  if (range) {
+    const sliced = await c.env.IMAGES.get(key, { range: { offset: range.start, length: range.end - range.start + 1 } })
+    if (!sliced) return c.text('Not found', 404)
+    body = sliced.body
+    status = 206
   }
   const headers = new Headers()
   obj.writeHttpMetadata(headers)
@@ -436,10 +484,15 @@ app.get('/images/*', async (c) => {
     headers.set('Content-Type', mimeOfKey(key) || storedType || 'application/octet-stream')
   }
   headers.set('ETag', obj.httpEtag)
+  headers.set('Accept-Ranges', 'bytes')
   if (!headers.has('Cache-Control')) headers.set('Cache-Control', cacheControl)
   // 禁止浏览器嗅探内容类型：图床里只允许真正的图片被当图片渲染
   headers.set('X-Content-Type-Options', 'nosniff')
-  const res = new Response(obj.body, { headers })
+  if (range) {
+    headers.set('Content-Range', `bytes ${range.start}-${range.end}/${size}`)
+    headers.set('Content-Length', String(range.end - range.start + 1))
+  }
+  const res = new Response(body, { status, headers })
   // 回退响应不进边缘图片缓存：它是「变体还没生成」的临时态，缓存下来会顶掉后续的真变体
   if (!fellBack) imageCachePut(c.req.raw, res, c.executionCtx)
   return res

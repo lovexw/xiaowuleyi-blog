@@ -28,6 +28,7 @@ const BACKUP_TABLES = [
   'uploads',
   'friend_links',
   'announcements',
+  'podcast_episodes',
   'settings',
 ]
 const TABLE_ROW_LIMIT = 100_000

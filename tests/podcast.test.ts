@@ -1,0 +1,293 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import {
+  buildPodcastRss,
+  episodeNoText,
+  fmtPodcastDuration,
+  fmtPodcastRssDuration,
+  parsePodcastEpisodePayload,
+  podcastAudioUrl,
+  podcastCoverUrl,
+  podcastEnabled,
+  podcastTitleOf,
+  podcastAuthorOf,
+  podcastDescriptionOf,
+  podcastProgramCover,
+  podcastView,
+  type PodcastRow,
+} from '../src/podcast.ts'
+import { AUDIO_MIME_BY_EXT, AUDIO_MIMES, audioExtOf, parseRangeHeader, sniffAudioExt } from '../src/store.ts'
+import { pageCacheKeyFor, isImageStorable } from '../src/pagecache.ts'
+import { DEFAULT_SETTINGS } from '../src/db.ts'
+import { siteNav } from '../src/render.ts'
+import type { SettingsMap } from '../src/types.ts'
+
+const baseSettings: SettingsMap = {
+  ...DEFAULT_SETTINGS,
+  siteName: '测试站',
+  siteDescription: '站点描述',
+  siteUrl: 'https://blog.example.com',
+  podcastTitle: '小吴电台',
+  podcastDescription: '聊聊技术与生活',
+  podcastAuthor: '小吴',
+  podcastCover: '/images/u/202601/cover.jpg',
+  podcastCategory: 'Technology',
+  podcastEnabled: '1',
+}
+
+const row = (over: Partial<PodcastRow> = {}): PodcastRow => ({
+  id: 7,
+  title: '第一期 <script>',
+  episode: 1,
+  summary: '简介 & 内容',
+  audio: '/images/u/202601/ep1.mp3',
+  audio_size: 123456,
+  audio_mime: 'audio/mpeg',
+  duration: 125,
+  cover: '/images/u/202601/ep1.jpg',
+  status: 'published',
+  published_at: 1_700_000_000_000,
+  created_at: 1_700_000_000_000,
+  updated_at: 1_700_000_000_000,
+  ...over,
+})
+
+/* ---------------- 纯函数：URL / 配置 / 格式化 ---------------- */
+
+test('podcastEnabled：只有显式 1 才算启用（空串与 0 都关闭）', () => {
+  assert.equal(podcastEnabled(baseSettings), true)
+  assert.equal(podcastEnabled({ ...baseSettings, podcastEnabled: '' }), false)
+  assert.equal(podcastEnabled({ ...baseSettings, podcastEnabled: '0' }), false)
+  assert.equal(podcastEnabled({ ...baseSettings, podcastEnabled: 'true' }), false)
+})
+
+test('节目配置回退口径：标题/作者/简介置空时回退站点信息，封面回退头像再回退默认卡图', () => {
+  const empty = { ...baseSettings, podcastTitle: '', podcastAuthor: '', podcastDescription: '', podcastCover: '', avatarUrl: '' }
+  assert.equal(podcastTitleOf(empty), '测试站')
+  assert.equal(podcastAuthorOf(empty), '测试站')
+  assert.equal(podcastDescriptionOf(empty), '站点描述')
+  assert.equal(podcastProgramCover(empty), '/og-default.png')
+  assert.equal(podcastProgramCover({ ...empty, avatarUrl: '/images/u/a.png' }), '/images/u/a.png')
+  assert.equal(podcastProgramCover({ ...empty, podcastCover: 'https://cdn.example.com/c.jpg', avatarUrl: '/images/u/a.png' }), 'https://cdn.example.com/c.jpg')
+})
+
+test('podcastAudioUrl：只收站内 /images/ 地址，拒绝外链/空白/引号/穿越', () => {
+  assert.equal(podcastAudioUrl('/images/u/202601/a.mp3'), '/images/u/202601/a.mp3')
+  assert.equal(podcastAudioUrl('/images/u/a b.mp3'), '')
+  assert.equal(podcastAudioUrl('/images/../secret.mp3'), '')
+  assert.equal(podcastAudioUrl('https://evil.example.com/a.mp3'), '')
+  assert.equal(podcastAudioUrl('/images/u/"><script>.mp3'), '')
+  assert.equal(podcastAudioUrl(''), '')
+  assert.equal(podcastAudioUrl('/images/' + 'a'.repeat(600) + '.mp3'), '')
+})
+
+test('podcastCoverUrl：站内 /images/ 或 http(s) 外链，其余一律空串', () => {
+  assert.equal(podcastCoverUrl('/images/u/c.jpg'), '/images/u/c.jpg')
+  assert.equal(podcastCoverUrl('https://cdn.example.com/c.jpg'), 'https://cdn.example.com/c.jpg')
+  assert.equal(podcastCoverUrl('javascript:alert(1)'), '')
+  assert.equal(podcastCoverUrl('data:image/png;base64,AAAA'), '')
+  assert.equal(podcastCoverUrl('/images/../x.jpg'), '')
+})
+
+test('时长与期号格式化：m:ss / h:mm:ss 与 HH:MM:SS，0 与非法返回空串', () => {
+  assert.equal(fmtPodcastDuration(0), '')
+  assert.equal(fmtPodcastDuration(-3), '')
+  assert.equal(fmtPodcastDuration(65), '1:05')
+  assert.equal(fmtPodcastDuration(3725), '1:02:05')
+  assert.equal(fmtPodcastRssDuration(0), '')
+  assert.equal(fmtPodcastRssDuration(65), '00:01:05')
+  assert.equal(fmtPodcastRssDuration(3725), '01:02:05')
+  assert.equal(episodeNoText(0), '')
+  assert.equal(episodeNoText(1), 'EP.01')
+  assert.equal(episodeNoText(100), 'EP.100')
+})
+
+test('parsePodcastEpisodePayload：标题必填、发布态必须有音频、草稿可只存标题、非法地址拒收', () => {
+  const ok = parsePodcastEpisodePayload({
+    title: '  第一期  ',
+    episode: 3,
+    summary: 'a\r\nb',
+    audio: '/images/u/a.mp3',
+    cover: '',
+    duration: 61,
+    status: 'published',
+  })
+  assert.equal(ok.ok, true)
+  if (ok.ok) {
+    assert.equal(ok.value.title, '第一期')
+    assert.equal(ok.value.episode, 3)
+    assert.equal(ok.value.summary, 'a\nb')
+    assert.equal(ok.value.duration, 61)
+    assert.equal(ok.value.status, 'published')
+  }
+  assert.equal(parsePodcastEpisodePayload(null).ok, false)
+  assert.equal(parsePodcastEpisodePayload({ title: '  ', status: 'draft' }).ok, false)
+  assert.equal(parsePodcastEpisodePayload({ title: 'x'.repeat(61), status: 'draft' }).ok, false)
+  const draft = parsePodcastEpisodePayload({ title: '草稿', status: 'draft' })
+  assert.equal(draft.ok, true)
+  const noAudio = parsePodcastEpisodePayload({ title: '要发布', status: 'published' })
+  assert.equal(noAudio.ok, false)
+  const badAudio = parsePodcastEpisodePayload({ title: '坏音频', audio: 'https://evil.example.com/a.mp3', status: 'draft' })
+  assert.equal(badAudio.ok, false)
+  const badCover = parsePodcastEpisodePayload({ title: '坏封面', cover: 'javascript:alert(1)', status: 'draft' })
+  assert.equal(badCover.ok, false)
+  // 数值夹回白名单区间，不信任客户端
+  const clamped = parsePodcastEpisodePayload({ title: 'x', episode: 999999, duration: -5, status: 'draft' })
+  assert.equal(clamped.ok, true)
+  if (clamped.ok) {
+    assert.equal(clamped.value.episode, 9999)
+    assert.equal(clamped.value.duration, 0)
+  }
+})
+
+test('podcastView：音频无效的行返回 null（不进前台列表），有效行补默认日期', () => {
+  assert.equal(podcastView(row({ audio: 'https://evil/x.mp3' })), null)
+  const v = podcastView(row({ published_at: null, cover: 'javascript:x' }))
+  assert.ok(v)
+  assert.equal(v!.audio, '/images/u/202601/ep1.mp3')
+  assert.equal(v!.cover, '')
+  assert.equal(v!.published_at, 1_700_000_000_000)
+})
+
+/* ---------------- 音频魔数识别与 Range 解析 ---------------- */
+
+const bytesOf = (...parts: (number | string)[]): ArrayBuffer => {
+  const arr: number[] = []
+  for (const p of parts) {
+    if (typeof p === 'string') for (const ch of p) arr.push(ch.charCodeAt(0))
+    else arr.push(p)
+  }
+  return new Uint8Array(arr).buffer
+}
+
+test('sniffAudioExt：按魔数识别 MP3 / M4A / AAC / OGG / WAV / FLAC，伪装内容一律拒绝', () => {
+  assert.equal(sniffAudioExt(bytesOf('ID3', 3, 0, 0, 0, 0, 0, 0)), 'mp3')
+  assert.equal(sniffAudioExt(bytesOf(0xff, 0xfb, 0x90, 0x00)), 'mp3')
+  assert.equal(sniffAudioExt(bytesOf(0xff, 0xf1, 0x50, 0x80)), 'aac')
+  assert.equal(sniffAudioExt(bytesOf('OggS', 0, 2, 0)), 'ogg')
+  assert.equal(sniffAudioExt(bytesOf('fLaC', 0, 0, 0)), 'flac')
+  assert.equal(sniffAudioExt(bytesOf('RIFF', 0, 0, 0, 0, 'WAVE')), 'wav')
+  assert.equal(sniffAudioExt(bytesOf(0, 0, 0, 0x18, 'ftypM4A ', 0, 0, 0)), 'm4a')
+  assert.equal(sniffAudioExt(bytesOf('<html>not audio</html>')), null)
+  assert.equal(sniffAudioExt(bytesOf(0xff, 0xd8, 0xff, 0xe0)), null)
+  assert.equal(sniffAudioExt(new ArrayBuffer(2)), null)
+})
+
+test('AUDIO_MIMES / audioExtOf：hasOwnProperty 挡原型链穿透，mime → 扩展名与落库 mime 一致', () => {
+  assert.equal(audioExtOf('audio/mpeg'), 'mp3')
+  assert.equal(audioExtOf('audio/x-m4a'), 'm4a')
+  assert.equal(audioExtOf('audio/flac'), 'flac')
+  assert.equal(audioExtOf('constructor'), undefined)
+  assert.equal(audioExtOf('toString'), undefined)
+  assert.equal(AUDIO_MIMES['audio/mp4'], 'm4a')
+  assert.equal(AUDIO_MIME_BY_EXT.m4a, 'audio/mp4')
+  assert.equal(AUDIO_MIME_BY_EXT.mp3, 'audio/mpeg')
+})
+
+test('parseRangeHeader：单段 bytes=、开放结尾、尾缀；越界 unsat；多段/非法忽略', () => {
+  assert.deepEqual(parseRangeHeader('bytes=0-99', 1000), { start: 0, end: 99 })
+  assert.deepEqual(parseRangeHeader('bytes=100-', 1000), { start: 100, end: 999 })
+  assert.deepEqual(parseRangeHeader('bytes=-50', 1000), { start: 950, end: 999 })
+  assert.deepEqual(parseRangeHeader('bytes=900-2000', 1000), { start: 900, end: 999 })
+  assert.deepEqual(parseRangeHeader('bytes=0-0', 1000), { start: 0, end: 0 })
+  assert.equal(parseRangeHeader('bytes=1000-', 1000), 'unsatisfiable')
+  assert.equal(parseRangeHeader('bytes=-0', 1000), 'unsatisfiable')
+  assert.equal(parseRangeHeader('bytes=0-', 0), 'unsatisfiable')
+  assert.equal(parseRangeHeader('bytes=0-10,20-30', 1000), null)
+  assert.equal(parseRangeHeader('items=0-10', 1000), null)
+  assert.equal(parseRangeHeader('bytes=-', 1000), null)
+  assert.equal(parseRangeHeader(undefined, 1000), null)
+})
+
+test('图床边缘缓存：音频 200 可回填，206 切片与 404 不回填', () => {
+  const mk = (status: number, type: string) => new Response('x', { status, headers: { 'Content-Type': type } })
+  assert.equal(isImageStorable(mk(200, 'audio/mpeg')), true)
+  assert.equal(isImageStorable(mk(200, 'audio/mp4')), true)
+  assert.equal(isImageStorable(mk(206, 'audio/mpeg')), false)
+  assert.equal(isImageStorable(mk(404, 'audio/mpeg')), false)
+})
+
+/* ---------------- RSS 订阅源 ---------------- */
+
+test('buildPodcastRss：只出已发布且音频有效的单集，iTunes 字段与 enclosure 齐全，转义正确', () => {
+  const rows = [
+    row({ id: 7 }),
+    row({ id: 8, status: 'draft', title: '草稿不该出现' }),
+    row({ id: 9, audio: 'https://evil.example.com/x.mp3', title: '坏音频不该出现' }),
+    row({ id: 10, episode: 0, duration: 0, cover: '', audio_mime: '', audio_size: 0, title: '无编号', published_at: 1_700_000_100_000 }),
+  ]
+  const xml = buildPodcastRss(baseSettings, rows, 'https://blog.example.com/')
+  assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'))
+  assert.ok(xml.includes('xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"'))
+  assert.ok(xml.includes('<title>小吴电台</title>'))
+  assert.ok(xml.includes('<itunes:author>小吴</itunes:author>'))
+  assert.ok(xml.includes('<itunes:category text="Technology"/>'))
+  assert.ok(xml.includes('<itunes:image href="https://blog.example.com/images/u/202601/cover.jpg"/>'))
+  assert.ok(xml.includes('<atom:link href="https://blog.example.com/podcast.xml" rel="self" type="application/rss+xml"/>'))
+  // item 7：标题/简介 XML 转义、enclosure 绝对地址与 length/type、itunes 时长/期号/单集封面
+  assert.ok(xml.includes('<title>第一期 &lt;script&gt;</title>'))
+  assert.ok(xml.includes('<description>简介 &amp; 内容</description>'))
+  assert.ok(xml.includes('<enclosure url="https://blog.example.com/images/u/202601/ep1.mp3" length="123456" type="audio/mpeg"/>'))
+  assert.ok(xml.includes('<itunes:duration>00:02:05</itunes:duration>'))
+  assert.ok(xml.includes('<itunes:episode>1</itunes:episode>'))
+  assert.ok(xml.includes('<itunes:image href="https://blog.example.com/images/u/202601/ep1.jpg"/>'))
+  assert.ok(xml.includes('<guid isPermaLink="false">podcast-ep-7</guid>'))
+  // 草稿与坏音频不进 feed
+  assert.ok(!xml.includes('草稿不该出现'))
+  assert.ok(!xml.includes('坏音频不该出现'))
+  // 无编号单集：不出 itunes:episode / 时长；mime 默认 audio/mpeg；封面回退节目封面
+  assert.ok(xml.includes('<title>无编号</title>'))
+  assert.ok(xml.includes('<enclosure url="https://blog.example.com/images/u/202601/ep1.mp3" length="0" type="audio/mpeg"/>'))
+  assert.ok(!xml.includes('<itunes:episode>0</itunes:episode>'))
+  assert.ok(xml.includes('<lastBuildDate>'))
+})
+
+test('buildPodcastRss：空单集列表也输出合法 channel（订阅器仍能抓取节目信息），无 lastBuildDate', () => {
+  const xml = buildPodcastRss(baseSettings, [], 'https://blog.example.com')
+  assert.ok(xml.includes('<channel>'))
+  assert.ok(xml.includes('</channel>'))
+  assert.ok(!xml.includes('<item>'))
+  assert.ok(!xml.includes('<lastBuildDate>'))
+})
+
+/* ---------------- 导航 / 页面缓存白名单 / schema 登记 ---------------- */
+
+test('siteNav：podcast=true 才出现「播客」入口（compact 与完整两种布局同口径）', () => {
+  const opts = { cls: 'wx-snav', categories: [{ name: '分类', slug: 'cat' }], tags: [], pages: [] }
+  assert.ok(siteNav({ ...opts, podcast: true }).includes('href="/podcast"'))
+  assert.ok(!siteNav({ ...opts, podcast: false }).includes('href="/podcast"'))
+  assert.ok(!siteNav(opts).includes('href="/podcast"'))
+  assert.ok(siteNav({ ...opts, compact: true, sticky: true, podcast: true }).includes('href="/podcast"'))
+})
+
+test('pageCache 白名单：/podcast 页面与 /podcast.xml 订阅源都可进边缘缓存，其它非白名单不放行', () => {
+  const key = (url: string) =>
+    pageCacheKeyFor({ method: 'GET', url, cookie: '', grayscale: false, epoch: '0' })
+  assert.ok(key('https://blog.example.com/podcast'))
+  assert.ok(key('https://blog.example.com/podcast.xml'))
+  assert.ok(key('https://blog.example.com/podcast.xml?x=1') === null, '未知 query 参数回源')
+})
+
+test('schema 登记：schema.sql 与 db.ts 增量表都有 podcast_episodes 与 idx_podcast_feed，设置键在 DEFAULT_SETTINGS', () => {
+  const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8')
+  const dbSrc = readFileSync(new URL('../src/db.ts', import.meta.url), 'utf8')
+  for (const src of [schema, dbSrc]) {
+    assert.ok(src.includes('CREATE TABLE IF NOT EXISTS podcast_episodes'))
+    assert.ok(src.includes('CREATE INDEX IF NOT EXISTS idx_podcast_feed'))
+  }
+  assert.ok(schema.includes('podcast_episodes'))
+  const keys = ['podcastEnabled', 'podcastTitle', 'podcastDescription', 'podcastAuthor', 'podcastCover', 'podcastCategory']
+  for (const k of keys) assert.ok(k in DEFAULT_SETTINGS, `DEFAULT_SETTINGS 缺 ${k}`)
+})
+
+test('备份清单与整站包清单都含 podcast_episodes；媒体审计引用列登记 audio 与 cover', () => {
+  const backup = readFileSync(new URL('../src/backup.ts', import.meta.url), 'utf8')
+  const bundle = readFileSync(new URL('../src/sitebundle.ts', import.meta.url), 'utf8')
+  const audit = readFileSync(new URL('../src/audit.ts', import.meta.url), 'utf8')
+  assert.ok(backup.includes("'podcast_episodes'"))
+  assert.ok(bundle.includes("'podcast_episodes'"))
+  assert.ok(bundle.includes("db, 'podcast_episodes', 'audio, cover'"))
+  assert.ok(audit.includes("{ table: 'podcast_episodes', col: 'audio', mode: 'small' }"))
+  assert.ok(audit.includes("{ table: 'podcast_episodes', col: 'cover', mode: 'small' }"))
+})
