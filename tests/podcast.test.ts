@@ -20,7 +20,7 @@ import {
   podcastView,
   type PodcastRow,
 } from '../src/podcast.ts'
-import { AUDIO_MIME_BY_EXT, AUDIO_MIMES, audioExtOf, parseRangeHeader, sniffAudioExt } from '../src/store.ts'
+import { AUDIO_MIME_BY_EXT, AUDIO_MIMES, audioExtOf, parseRangeHeader, saveUpload, sniffAudioExt } from '../src/store.ts'
 import { pageCacheKeyFor, isImageStorable } from '../src/pagecache.ts'
 import { DEFAULT_SETTINGS } from '../src/db.ts'
 import { siteNav } from '../src/render.ts'
@@ -363,4 +363,19 @@ test('备份清单与整站包清单都含 podcast_episodes；媒体审计引用
   assert.ok(bundle.includes("db, 'podcast_episodes', 'audio, cover'"))
   assert.ok(audit.includes("{ table: 'podcast_episodes', col: 'audio', mode: 'small' }"))
   assert.ok(audit.includes("{ table: 'podcast_episodes', col: 'cover', mode: 'small' }"))
+})
+
+test('saveUpload 传空 ext 时落库键不带扩展名（播客音频避开 CDN 静态扩展名缓存剥 Range）', async () => {
+  const stored: string[] = []
+  const env = {
+    IMAGES: { put: async (key: string) => void stored.push(key) },
+    DB: { prepare: () => ({ bind: () => ({ run: async () => undefined }) }) },
+  } as unknown as Parameters<typeof saveUpload>[0]
+  const url = await saveUpload(env, new Uint8Array([0x49, 0x44, 0x33, 1, 2, 3]).buffer, 'audio/mpeg', 'a.mp3', '')
+  assert.match(url, /^\/images\/u\/\d{6}\/[a-z0-9]+$/)
+  assert.equal(stored[0], url.slice('/images/'.length))
+  assert.ok(!stored[0].includes('.'), '键不得带扩展名')
+  // 带扩展名的常规上传不受影响
+  const img = await saveUpload(env, new Uint8Array([1, 2, 3]).buffer, 'image/png', 'a.png', 'png')
+  assert.match(img, /^\/images\/u\/\d{6}\/[a-z0-9]+\.png$/)
 })

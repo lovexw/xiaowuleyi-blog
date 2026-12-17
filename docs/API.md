@@ -258,14 +258,14 @@ AI 可获取面（`src/llms.ts`，`text/plain; charset=utf-8`，`public, max-age
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/admin/podcast` | 单集列表（含草稿，附 `now`、`program` 节目级 6 键与 `enabled`） |
-| POST | `/api/admin/podcast/audio` | multipart 上传音频（字段 `file`），限 MP3 / M4A / AAC / OGG / WAV / FLAC，≤ 40MB，只认文件魔数；返回 `{url, key, mime, size, ext}` |
+| POST | `/api/admin/podcast/audio` | multipart 上传音频（字段 `file`），限 MP3 / M4A / AAC / OGG / WAV / FLAC，≤ 40MB，只认文件魔数；返回 `{url, key, mime, size, ext}`。`url` **不带扩展名**（如 `/images/u/202612/mxr6yl0lmsas4x`）：避开 Cloudflare 对 `.mp3` 等静态扩展名的默认缓存，否则其回源剥掉 `Range` 头导致 206 分段失效 |
 | POST | `/api/admin/podcast` | 新建单集（发布态必须有音频；首次发布自动启用栏目） |
 | PUT | `/api/admin/podcast/:id` | 编辑单集（整体覆盖；缺省 `audio` / `cover` / `transcript` 时沿用原值） |
 | POST | `/api/admin/podcast/:id/status` | Body `{status: "published"\|"draft"}`，发布 / 转草稿 |
 | DELETE | `/api/admin/podcast/:id` | 删除（不删图床文件，孤儿媒体由媒体体检清理） |
 
 ```json
-{ "title": "第一期", "episode": 1, "summary": "简介", "audio": "/images/u/202601/xxx.mp3",
+{ "title": "第一期", "episode": 1, "summary": "简介", "audio": "/images/u/202601/xxxxxx",
   "cover": "/images/u/202601/xxx.jpg", "duration": 125, "transcript": "[0:00] 开场白\n[0:42] 第一段",
   "status": "published", "published_at": 0 }
 ```

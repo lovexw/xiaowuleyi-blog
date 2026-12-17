@@ -1421,7 +1421,12 @@ api.post('/admin/podcast/audio', async (c) => {
   const ext = sniffAudioExt(buf)
   if (!ext) return jsonError('文件内容不是支持的音频格式（支持 MP3 / M4A / AAC / OGG / WAV / FLAC）')
   const mime = AUDIO_MIME_BY_EXT[ext] || 'audio/mpeg'
-  const url = await saveUpload(c.env, buf, mime, file.name, ext)
+  // 音频落库/对外 URL **故意不带扩展名**（saveUpload 传 ext=''）：Cloudflare 对 .mp3 等静态扩展名
+  // 默认当可缓存资源，缓存未命中时回源会剥掉客户端 Range 头、拉整份 200 去存副本（源站回
+  // Cache-Control: private 不存时也照样把整份 200 丢给浏览器），`<audio>` 收不到 206 就判定
+  // 不支持分段——拖动进度条与文字稿点段跳转全废（2026-12-17 线上实测）。无扩展名走 DYNAMIC
+  // 直通源站，Range 原样到达、206 正常；类型仍由对象 httpMetadata.contentType 与 uploads.mime 给出。
+  const url = await saveUpload(c.env, buf, mime, file.name, '')
   return c.json({ ok: true, url, key: url.slice('/images/'.length), mime, size: buf.byteLength, ext })
 })
 

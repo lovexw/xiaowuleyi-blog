@@ -207,7 +207,9 @@ export function mediaDeleteKeys(keys: string[]): string[] {
  *  ext/mime 由调用方先过白名单（imageExtOf）或魔数识别（sniffImageExt）；
  *  dir 为图床目录（普通上传 u/，OG 卡图 og/），年月子目录由这里统一拼。
  *  落库前统一剥 EXIF/GPS 元数据（src/exif.ts，纯字节手术；GIF/视频/带旋转标记的
- *  JPEG 原样返回）——哈希与登记 size 都取剥离后的字节，媒体查重与体检查重口径一致 */
+ *  JPEG 原样返回）——哈希与登记 size 都取剥离后的字节，媒体查重与体检查重口径一致。
+ *  ext='' 时 key 不带扩展名：播客音频专用（见 api.ts 上传端点的说明——带 .mp3 会被 Cloudflare
+ *  当静态可缓存扩展名处理，缓存未命中时剥掉 Range 头拉整份，206 分段失效）。 */
 export async function saveUpload(
   env: Env,
   buf: ArrayBuffer,
@@ -220,7 +222,7 @@ export async function saveUpload(
   // 会让北京每月 1 日 0-8 点的上传归入上月目录（与全站 +8h 时间口径一致）
   const d = cstDate(Date.now())
   const ym = `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}`
-  const key = `${dir}/${ym}/${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}.${ext}`
+  const key = `${dir}/${ym}/${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}${ext ? `.${ext}` : ''}`
   const clean = stripImageMetadata(buf)
   await env.IMAGES.put(key, clean, {
     httpMetadata: { contentType: mime, cacheControl: 'public, max-age=31536000, immutable' },
