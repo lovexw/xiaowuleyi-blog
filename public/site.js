@@ -1490,21 +1490,62 @@
       e.preventDefault()
       cpAddFiles(files)
     })
-    // 拖拽图片到发布框（拖文本进输入框仍是默认行为）
-    composerForm.addEventListener('dragover', function (e) {
+    // 拖拽上传：整个页面都是投放区（原先只认发布框那一小块，拖偏一点浏览器会直接打开视频、把写了一半的草稿顶掉）
+    // 拖文本仍是浏览器默认行为——只拦截带 Files 的拖拽
+    var cpDropMask = document.createElement('div')
+    cpDropMask.className = 'wb-drop-mask'
+    cpDropMask.setAttribute('aria-hidden', 'true')
+    cpDropMask.innerHTML =
+      '<div class="wb-drop-card"><div class="wb-drop-title">松开即可上传</div>' +
+      '<div class="wb-drop-sub">视频 / 图片会添加到上方微博发布框</div></div>'
+    document.body.appendChild(cpDropMask)
+    var cpDropDepth = 0
+    // 不用展开语法 / Array.prototype.includes 读 dataTransfer.types：Safari 的 DOMStringList 不保证可迭代
+    function cpHasDraggedFiles(e) {
       var types = e.dataTransfer && e.dataTransfer.types
-      if (!types || !Array.prototype.includes.call(types, 'Files')) return
+      if (!types) return false
+      for (var i = 0; i < types.length; i++) if (types[i] === 'Files') return true
+      return false
+    }
+    function cpDropFiles(e) {
+      var list = e.dataTransfer && e.dataTransfer.files
+      var out = []
+      if (list) for (var i = 0; i < list.length; i++) out.push(list[i])
+      return out
+    }
+    function cpResetDropUi() {
+      cpDropDepth = 0
+      cpDropMask.hidden = true
+      composerForm.classList.remove('is-dragover')
+    }
+    document.addEventListener('dragenter', function (e) {
+      if (!cpHasDraggedFiles(e)) return
       e.preventDefault()
+      cpDropDepth++
+      cpDropMask.hidden = false
       composerForm.classList.add('is-dragover')
     })
-    composerForm.addEventListener('dragleave', function () {
-      composerForm.classList.remove('is-dragover')
+    document.addEventListener('dragover', function (e) {
+      if (!cpHasDraggedFiles(e)) return
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+      cpDropMask.hidden = false
+      composerForm.classList.add('is-dragover')
     })
-    composerForm.addEventListener('drop', function (e) {
-      var files = Array.prototype.slice.call((e.dataTransfer && e.dataTransfer.files) || [])
+    document.addEventListener('dragleave', function () {
+      if (cpDropDepth <= 0) return
+      cpDropDepth--
+      if (cpDropDepth === 0) {
+        cpDropMask.hidden = true
+        composerForm.classList.remove('is-dragover')
+      }
+    })
+    document.addEventListener('drop', function (e) {
+      var files = cpDropFiles(e)
       if (!files.length) return
       e.preventDefault()
-      composerForm.classList.remove('is-dragover')
+      cpResetDropUi()
+      if (composerForm.scrollIntoView) composerForm.scrollIntoView({ behavior: 'smooth', block: 'center' })
       cpAddFiles(files)
     })
 

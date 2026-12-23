@@ -15,6 +15,9 @@ const state = {
 /* 微博编辑态：null = 新建；点「编辑」后暂存，离开微博页时清空 */
 let wbEditing = null
 
+/* 微博页整页拖拽上传的清理函数：离开微博页时摘掉全局监听与投放遮罩，防泄漏到别的页面 */
+let cleanupWeiboDrop = null
+
 /* 文章列表搜索防抖：模块级，路由切换时清掉，防遗留回调把用户「拽回」文章页 */
 let postsSearchTimer = null
 /* 文章列表筛选面板在窄屏下的展开态：模块级，筛选条件变化重渲染后保留用户的展开意图 */
@@ -1133,7 +1136,7 @@ async function viewWeibo() {
     </div>
     <div class="panel wb-composer">
       <textarea class="textarea wb-input" id="wb-content" maxlength="${WB_MAX_CHARS}" placeholder="有什么新鲜事？">${esc(wbEditing?.content || '')}</textarea>
-      <div class="wb-hint">支持 ⌘/Ctrl+V 粘贴截图或视频、把文件拖进来，或点下方「加图」；正文里写 #话题 即可归类并高亮，如 #晚餐日记；正文里贴的网页链接会自动抓成卡片（只取第一个，抓不到就还是普通链接）</div>
+      <div class="wb-hint">支持 ⌘/Ctrl+V 粘贴截图或视频，或把视频 / 图片拖到页面任意位置直接上传（等同点「加图」），也可以点下方「加图」；正文里写 #话题 即可归类并高亮，如 #晚餐日记；正文里贴的网页链接会自动抓成卡片（只取第一个，抓不到就还是普通链接）</div>
       <div class="wb-quote-pick">
         <input class="input" id="wb-quote-input" placeholder="引用：粘贴微博链接或 ID（留空表示不引用）" value="${wbEditing?.quote_id ? wbEditing.quote_id : ''}" autocomplete="off">
         <span class="wb-quote-pick-tip" id="wb-quote-tip"></span>
@@ -1300,20 +1303,79 @@ async function viewWeibo() {
     await addMediaFiles(files)
   })
 
-  // 拖拽图片到发布器（拖文本进输入框仍是默认行为）
-  composer.addEventListener('dragover', (e) => {
-    if (![...(e.dataTransfer?.types || [])].includes('Files')) return
+  // 拖拽上传：整个微博页都是投放区（原先只认发布框那一小块，拖偏一点浏览器会直接打开视频、把写了一半的草稿顶掉）
+  // 拖文本仍走浏览器默认行为——只拦截带 Files 的拖拽
+  const dropMask = document.createElement('div')
+  dropMask.className = 'wb-drop-mask'
+  dropMask.setAttribute('aria-hidden', 'true')
+  dropMask.innerHTML = `<div class="wb-drop-card"><div class="wb-drop-title">松开即可上传</div><div class="wb-drop-sub">视频 / 图片会添加到上方微博发布框</div></div>`
+  document.body.appendChild(dropMask)
+  let dropDepth = 0
+  // 不用展开语法读 dataTransfer.types / files：Safari 的 DOMStringList / FileList 不保证可迭代
+  const hasDraggedFiles = (e) => {
+    const types = e.dataTransfer?.types
+    if (!types) return false
+    for (let i = 0; i < types.length; i++) if (types[i] === 'Files') return true
+    return false
+  }
+  const dropFiles = (e) => {
+    const list = e.dataTransfer?.files
+    const out = []
+    if (list) for (let i = 0; i < list.length; i++) out.push(list[i])
+    return out
+  }
+  const resetDropUi = () => {
+    dropDepth = 0
+    dropMask.classList.remove('is-on')
+    composer.classList.remove('is-dragover')
+  }
+  const onDragEnter = (e) => {
+    if (!composer.isConnected) return cleanupWeiboDrop?.()
+    if (!hasDraggedFiles(e)) return
     e.preventDefault()
+    dropDepth++
+    dropMask.classList.add('is-on')
     composer.classList.add('is-dragover')
-  })
-  composer.addEventListener('dragleave', () => composer.classList.remove('is-dragover'))
-  composer.addEventListener('drop', async (e) => {
-    const files = [...(e.dataTransfer?.files || [])]
+  }
+  const onDragOver = (e) => {
+    if (!composer.isConnected) return cleanupWeiboDrop?.()
+    if (!hasDraggedFiles(e)) return
+    e.preventDefault()
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+    dropMask.classList.add('is-on')
+    composer.classList.add('is-dragover')
+  }
+  const onDragLeave = () => {
+    if (dropDepth <= 0) return
+    dropDepth--
+    if (dropDepth === 0) {
+      dropMask.classList.remove('is-on')
+      composer.classList.remove('is-dragover')
+    }
+  }
+  const onDrop = async (e) => {
+    if (!composer.isConnected) return cleanupWeiboDrop?.()
+    const files = dropFiles(e)
     if (!files.length) return
     e.preventDefault()
-    composer.classList.remove('is-dragover')
+    resetDropUi()
+    composer.scrollIntoView({ behavior: 'smooth', block: 'center' })
     await addMediaFiles(files)
-  })
+  }
+  const cleanup = () => {
+    document.removeEventListener('dragenter', onDragEnter)
+    document.removeEventListener('dragover', onDragOver)
+    document.removeEventListener('dragleave', onDragLeave)
+    document.removeEventListener('drop', onDrop)
+    dropMask.remove()
+    if (cleanupWeiboDrop === cleanup) cleanupWeiboDrop = null
+  }
+  cleanupWeiboDrop?.()
+  cleanupWeiboDrop = cleanup
+  document.addEventListener('dragenter', onDragEnter)
+  document.addEventListener('dragover', onDragOver)
+  document.addEventListener('dragleave', onDragLeave)
+  document.addEventListener('drop', onDrop)
 
   async function saveWeibo(status) {
     if (!(await resolveQuote())) return toast('引用填得不对，先改一下', true)
@@ -4937,6 +4999,7 @@ function handleApiErr(e) {
 }
 
 async function navigate() {
+  cleanupWeiboDrop?.()
   const seq = ++navSeq
   const h = location.hash.replace(/^#\/?/, '')
   const [path] = h.split('?')

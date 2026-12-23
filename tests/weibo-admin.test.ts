@@ -250,6 +250,23 @@ test('前台发布框：媒体按钮只有一个（图片/视频共用），视�
   assert.ok(app.includes('${VIDEO_ACCEPT}'), '后台媒体入口的 accept 应拼上 VIDEO_ACCEPT')
 })
 
+// 拖拽上传（2026-12-23）：发布框原先只在自身那一小块监听 drop，拖偏一点浏览器就会直接打开视频、
+// 把写了一半的草稿顶掉。现改为整页投放（document 级监听 + 整页遮罩提示），且不展开 dataTransfer
+// 的 types / files（Safari 的 DOMStringList / FileList 不保证可迭代）。
+test('微博拖拽上传：前后台都整页接管 Files 拖拽并显示投放遮罩（Safari 兼容）', () => {
+  for (const file of ['../public/site.js', '../public/admin/app.js']) {
+    const src = readFileSync(new URL(file, import.meta.url), 'utf8')
+    assert.ok(src.includes("document.addEventListener('dragenter'"), file + ' 应整页监听 dragenter')
+    assert.ok(src.includes("document.addEventListener('dragover'"), file + ' 应整页监听 dragover')
+    assert.ok(src.includes("document.addEventListener('drop'"), file + ' 应整页监听 drop')
+    assert.ok(src.includes('wb-drop-mask'), file + ' 缺少整页拖拽投放遮罩')
+    assert.ok(!/\[\.\.\.\(e\.dataTransfer/.test(src), file + ' 不要展开 dataTransfer.types / files（Safari 兼容）')
+  }
+  const site = readFileSync(new URL('../public/site.js', import.meta.url), 'utf8')
+  const app = readFileSync(new URL('../public/admin/app.js', import.meta.url), 'utf8')
+  assert.ok(site.includes('cpHasDraggedFiles') && app.includes('hasDraggedFiles'), '缺少 Files 类型判定（不依赖展开语法）')
+})
+
 // 回归（2026-10-13 站长上传失败）：prepareVideo 曾把「品牌无需改写」当成「不认识的格式」——
 // macOS 常把 .mp4 报成 video/quicktime（内容品牌是 isom），于是被直接拒掉。现在只认文件头。
 test('site.js prepareVideo：只认文件头——声明成 quicktime 的 isom 文件不再被误拒', async () => {

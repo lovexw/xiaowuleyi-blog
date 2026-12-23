@@ -588,6 +588,21 @@ a.wx-account:hover { opacity: 0.75; }
   box-shadow: 0 1px 3px rgba(43, 36, 25, 0.04);
 }
 .wb-composer.is-dragover { border-color: var(--wx-accent); border-style: dashed; }
+
+/* 整页拖拽上传遮罩（site.js 创建，pointer-events:none 让 drop 落到下层由 document 接管） */
+.wb-drop-mask {
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 9999;
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+  background: rgba(0, 0, 0, 0.45); pointer-events: none;
+}
+.wb-drop-mask[hidden] { display: none; }
+.wb-drop-card {
+  padding: 24px 34px; border-radius: var(--wx-radius-lg); text-align: center;
+  border: 2px dashed var(--wx-accent); background: var(--wx-card, #fff); color: var(--wx-text);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.18);
+}
+.wb-drop-title { font-size: 18px; font-weight: 700; color: var(--wx-accent); }
+.wb-drop-sub { margin-top: 6px; font-size: 13px; color: var(--wx-sub); }
 .wb-composer-as { font-size: 12px; color: var(--wx-sub); padding: 2px 0 8px; }
 .wb-composer-as b { color: var(--wx-accent); font-weight: 600; }
 .wb-composer-textarea {

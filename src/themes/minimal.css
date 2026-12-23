@@ -487,6 +487,21 @@ img { max-width: 100%; height: auto; }
 /* 前台发微博框（仅管理员登录时渲染，交互在 site.js） */
 .wb-composer { border: 1px solid var(--mn-line); border-radius: var(--mn-radius); padding: 14px 16px; margin: 8px 0 28px; }
 .wb-composer.is-dragover { border-color: var(--mn-ink); border-style: dashed; }
+
+/* 整页拖拽上传遮罩（site.js 创建，pointer-events:none 让 drop 落到下层由 document 接管） */
+.wb-drop-mask {
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 9999;
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+  background: rgba(0, 0, 0, 0.45); pointer-events: none;
+}
+.wb-drop-mask[hidden] { display: none; }
+.wb-drop-card {
+  padding: 24px 34px; border-radius: var(--mn-radius); text-align: center;
+  border: 2px dashed var(--mn-ink); background: var(--mn-card, #fff); color: var(--mn-ink);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.18);
+}
+.wb-drop-title { font-size: 18px; font-weight: 700; color: var(--mn-ink); }
+.wb-drop-sub { margin-top: 6px; font-size: 13px; color: var(--mn-sub); }
 .wb-composer-as { font-size: 12px; color: var(--mn-sub); padding: 0 0 8px; }
 .wb-composer-as b { color: var(--mn-ink); font-weight: 600; }
 .wb-composer-textarea {
