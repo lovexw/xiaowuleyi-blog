@@ -488,13 +488,14 @@ img { max-width: 100%; height: auto; }
 .wb-composer { border: 1px solid var(--mn-line); border-radius: var(--mn-radius); padding: 14px 16px; margin: 8px 0 28px; }
 .wb-composer.is-dragover { border-color: var(--mn-ink); border-style: dashed; }
 
-/* 整页拖拽上传遮罩（site.js 创建，pointer-events:none 让 drop 落到下层由 document 接管） */
+/* 整页拖拽上传遮罩（site.js 创建，pointer-events:none 让 drop 落到下层由 document 接管）
+   默认隐藏：只有拖入 Files 时 site.js 才加 .is-on；不要改成默认 flex 靠属性藏，漏设就会一进页面就盖住整页 */
 .wb-drop-mask {
   position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 9999;
-  display: flex; align-items: center; justify-content: center; padding: 24px;
+  display: none; align-items: center; justify-content: center; padding: 24px;
   background: rgba(0, 0, 0, 0.45); pointer-events: none;
 }
-.wb-drop-mask[hidden] { display: none; }
+.wb-drop-mask.is-on { display: flex; }
 .wb-drop-card {
   padding: 24px 34px; border-radius: var(--mn-radius); text-align: center;
   border: 2px dashed var(--mn-ink); background: var(--mn-card, #fff); color: var(--mn-ink);

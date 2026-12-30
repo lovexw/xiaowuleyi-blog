@@ -1492,6 +1492,8 @@
     })
     // 拖拽上传：整个页面都是投放区（原先只认发布框那一小块，拖偏一点浏览器会直接打开视频、把写了一半的草稿顶掉）
     // 拖文本仍是浏览器默认行为——只拦截带 Files 的拖拽
+    // 整页投放遮罩：CSS 默认 display:none，只有拖入带 Files 的内容（dragenter / dragover）才加 is-on 显示。
+    // 不要改成创建时就可见再靠属性藏——2026-12-30 线上事故：漏设初始隐藏后一进微博页就一直盖着「松开即可上传」
     var cpDropMask = document.createElement('div')
     cpDropMask.className = 'wb-drop-mask'
     cpDropMask.setAttribute('aria-hidden', 'true')
@@ -1515,34 +1517,41 @@
     }
     function cpResetDropUi() {
       cpDropDepth = 0
-      cpDropMask.hidden = true
+      cpDropMask.classList.remove('is-on')
       composerForm.classList.remove('is-dragover')
+    }
+    // 拖出浏览器窗口时 relatedTarget 为空（部分浏览器坐标为 0,0）：直接整体收起，免得 depth 归不了零把遮罩钉在页面上
+    function cpLeftWindow(e) {
+      return !e.relatedTarget || (e.clientX <= 0 && e.clientY <= 0)
     }
     document.addEventListener('dragenter', function (e) {
       if (!cpHasDraggedFiles(e)) return
       e.preventDefault()
       cpDropDepth++
-      cpDropMask.hidden = false
+      cpDropMask.classList.add('is-on')
       composerForm.classList.add('is-dragover')
     })
     document.addEventListener('dragover', function (e) {
       if (!cpHasDraggedFiles(e)) return
       e.preventDefault()
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
-      cpDropMask.hidden = false
+      cpDropMask.classList.add('is-on')
       composerForm.classList.add('is-dragover')
     })
-    document.addEventListener('dragleave', function () {
+    document.addEventListener('dragleave', function (e) {
       if (cpDropDepth <= 0) return
+      if (cpLeftWindow(e)) return cpResetDropUi()
       cpDropDepth--
       if (cpDropDepth === 0) {
-        cpDropMask.hidden = true
+        cpDropMask.classList.remove('is-on')
         composerForm.classList.remove('is-dragover')
       }
     })
+    // 拖拽被 Esc 取消 / 窗口失焦：兜底收起，不让遮罩残留
+    window.addEventListener('blur', cpResetDropUi)
     document.addEventListener('drop', function (e) {
       var files = cpDropFiles(e)
-      if (!files.length) return
+      if (!files.length) return cpResetDropUi()
       e.preventDefault()
       cpResetDropUi()
       if (composerForm.scrollIntoView) composerForm.scrollIntoView({ behavior: 'smooth', block: 'center' })

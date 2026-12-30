@@ -1345,18 +1345,21 @@ async function viewWeibo() {
     dropMask.classList.add('is-on')
     composer.classList.add('is-dragover')
   }
-  const onDragLeave = () => {
+  const onDragLeave = (e) => {
     if (dropDepth <= 0) return
+    // 拖出浏览器窗口时 relatedTarget 为空（部分浏览器坐标为 0,0）：直接整体收起，防 depth 归不了零把遮罩钉住
+    if (!e.relatedTarget || (e.clientX <= 0 && e.clientY <= 0)) return resetDropUi()
     dropDepth--
     if (dropDepth === 0) {
       dropMask.classList.remove('is-on')
       composer.classList.remove('is-dragover')
     }
   }
+  const onBlur = () => resetDropUi()
   const onDrop = async (e) => {
     if (!composer.isConnected) return cleanupWeiboDrop?.()
     const files = dropFiles(e)
-    if (!files.length) return
+    if (!files.length) return resetDropUi()
     e.preventDefault()
     resetDropUi()
     composer.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -1367,6 +1370,7 @@ async function viewWeibo() {
     document.removeEventListener('dragover', onDragOver)
     document.removeEventListener('dragleave', onDragLeave)
     document.removeEventListener('drop', onDrop)
+    window.removeEventListener('blur', onBlur)
     dropMask.remove()
     if (cleanupWeiboDrop === cleanup) cleanupWeiboDrop = null
   }
@@ -1376,6 +1380,7 @@ async function viewWeibo() {
   document.addEventListener('dragover', onDragOver)
   document.addEventListener('dragleave', onDragLeave)
   document.addEventListener('drop', onDrop)
+  window.addEventListener('blur', onBlur)
 
   async function saveWeibo(status) {
     if (!(await resolveQuote())) return toast('引用填得不对，先改一下', true)

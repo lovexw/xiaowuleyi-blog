@@ -267,6 +267,28 @@ test('微博拖拽上传：前后台都整页接管 Files 拖拽并显示投放�
   assert.ok(site.includes('cpHasDraggedFiles') && app.includes('hasDraggedFiles'), '缺少 Files 类型判定（不依赖展开语法）')
 })
 
+// 回归（2026-12-30 线上）：前台遮罩创建时漏了初始隐藏，CSS 又是 display:flex，结果一进微博页就整页盖着「松开即可上传」。
+// 现改为前后台一致：CSS 默认 display:none，只有拖入带 Files 的内容（dragenter / dragover）才加 .is-on 显示。
+test('微博拖拽遮罩：默认隐藏，只有拖入 Files 才显示，拖出窗口/失焦要收起', () => {
+  const site = readFileSync(new URL('../public/site.js', import.meta.url), 'utf8')
+  const app = readFileSync(new URL('../public/admin/app.js', import.meta.url), 'utf8')
+  for (const file of ['../src/themes/wechat.css', '../src/themes/minimal.css', '../public/admin/admin.css']) {
+    const css = readFileSync(new URL(file, import.meta.url), 'utf8')
+    const m = /\.wb-drop-mask\s*\{([^}]*)\}/.exec(css)
+    assert.ok(m, file + ' 缺少 .wb-drop-mask 样式')
+    assert.ok(/display:\s*none/.test(m![1]), file + ' .wb-drop-mask 默认必须 display:none')
+    assert.ok(/\.wb-drop-mask\.is-on\s*\{[^}]*display:\s*flex/.test(css), file + ' 缺少 .wb-drop-mask.is-on 的显示态')
+  }
+  assert.ok(!/cpDropMask\.hidden\s*=/.test(site), '前台遮罩不要用 hidden 属性控制显隐（默认必须靠 CSS 隐藏）')
+  assert.ok(!/dropMask\.hidden\s*=/.test(app), '后台遮罩不要用 hidden 属性控制显隐')
+  const gateAt = site.indexOf('function cpHasDraggedFiles')
+  const showAt = site.indexOf("cpDropMask.classList.add('is-on')")
+  assert.ok(gateAt > 0 && showAt > gateAt, '遮罩显示必须位于 Files 判定之后')
+  assert.ok(site.includes("cpDropMask.classList.remove('is-on')"), '缺少前台遮罩收起逻辑')
+  assert.ok(site.includes('function cpLeftWindow') && site.includes("window.addEventListener('blur', cpResetDropUi)"), '前台缺少拖出窗口 / 失焦时的遮罩兜底收起')
+  assert.ok(app.includes('e.relatedTarget') && app.includes("window.addEventListener('blur', onBlur)"), '后台缺少拖出窗口 / 失焦时的遮罩兜底收起')
+})
+
 // 回归（2026-10-13 站长上传失败）：prepareVideo 曾把「品牌无需改写」当成「不认识的格式」——
 // macOS 常把 .mp4 报成 video/quicktime（内容品牌是 isom），于是被直接拒掉。现在只认文件头。
 test('site.js prepareVideo：只认文件头——声明成 quicktime 的 isom 文件不再被误拒', async () => {
