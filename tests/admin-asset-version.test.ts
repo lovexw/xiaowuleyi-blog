@@ -30,11 +30,12 @@ test('后台入口 HTML 里仍有注入锚点（锚点被改则版本注入静�
   )
 })
 
-test('注入后三个模块都带同一版本，且 import map 在入口脚本之前', () => {
+test('注入后后台模块与共享 media.js 都带同一版本，且 import map 在入口脚本之前', () => {
   const out = injectAdminAssetVersion(readEntry(), V)
   for (const f of ['app.js', 'editor.js', 'emoji.js']) {
     assert.ok(out.includes(`./${f}?v=${V}`), `${f} 未带上版本`)
   }
+  assert.ok(out.includes(`../media.js?v=${V}`), '共享媒体模块未带上版本')
   const mapAt = out.indexOf('<script type="importmap">')
   const entryAt = out.indexOf(`<script type="module" src="./app.js?v=${V}">`)
   assert.ok(mapAt >= 0, '缺少 import map')
@@ -50,7 +51,7 @@ test('import map 是合法 JSON，且映射值与入口脚本同源同版本', (
   const m = out.match(/<script type="importmap">([\s\S]*?)<\/script>/)
   assert.ok(m, '未找到 import map')
   const parsed = JSON.parse(m![1]) as { imports: Record<string, string> }
-  assert.deepEqual(Object.keys(parsed.imports).sort(), ['./app.js', './editor.js', './emoji.js'])
+  assert.deepEqual(Object.keys(parsed.imports).sort(), ['../media.js', './app.js', './editor.js', './emoji.js'])
   for (const v of Object.values(parsed.imports)) assert.ok(v.endsWith(`?v=${V}`), `映射值未带版本：${v}`)
 })
 
@@ -83,7 +84,7 @@ test('前台 assetUrl 不受后台注入逻辑影响', () => {
 })
 
 test('版本路径清单覆盖后台三件套，且适配层与清单同源（防两处列表漂移）', () => {
-  for (const p of ['/admin/app.js', '/admin/editor.js', '/admin/emoji.js', '/site.js', '/share-card.js']) {
+  for (const p of ['/admin/app.js', '/admin/editor.js', '/admin/emoji.js', '/site.js', '/share-card.js', '/media.js']) {
     assert.ok((VERSIONED_ASSET_PATHS as readonly string[]).includes(p), `清单缺少 ${p}`)
   }
   // 适配层若改成硬编码文件名，哈希输入的集合就可能与 immutable 白名单不一致：

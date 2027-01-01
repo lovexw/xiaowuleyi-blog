@@ -40,6 +40,11 @@ test('page()：script URL 带内容版本，并把版本放进 <html data-av> �
   setAssetVersion(HASH)
   const html = page({ ...base })
   assert.ok(html.includes(`<script src="/site.js?v=${HASH}" defer></script>`))
+  assert.ok(
+    html.includes(`<script src="/media.js?v=${HASH}" defer></script>`) &&
+      html.indexOf('/media.js') < html.indexOf('/site.js'),
+    '共享媒体模块应在 site.js 之前带同版本加载（site.js 直接从 XWMedia 取用）'
+  )
   assert.ok(html.includes(`data-av="${HASH}"`))
   assert.ok(!html.includes('<script src="/site.js" defer>'))
 })

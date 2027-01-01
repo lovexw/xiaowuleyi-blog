@@ -25,6 +25,8 @@
 /admin/sw.js
   Cache-Control: no-cache
 
+/media.js
+  Cache-Control: public, max-age=3600
 /site.js
   Cache-Control: public, max-age=3600
 /share-card.js

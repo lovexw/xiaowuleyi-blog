@@ -106,15 +106,6 @@ export const BOT_RULES: BotRule[] = [
   { re: /Special:Archive|Save Page Now/i, name: '存档服务', kind: 'arch' },
 ]
 
-export const BOT_KIND_NAME: Record<BotKind, string> = {
-  ai: 'AI 训练抓取',
-  'ai-seek': 'AI 检索引用',
-  se: '搜索引擎',
-  feed: '订阅器',
-  seo: 'SEO 工具',
-  arch: '网页存档',
-}
-
 /** AI 两类爬虫的 robots.txt UA 令牌（由 BOT_RULES.robots 派生，单一事实源）。
  *  训练型 → robots 里独立 Disallow 组；检索引用型 → 显式 Allow（声明「欢迎引用」）。
  *  新增 AI 爬虫只改 BOT_RULES 一处；tests/bots.test.ts 守「每个令牌都能被识别回同 kind」。 */

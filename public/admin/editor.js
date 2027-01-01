@@ -11,6 +11,7 @@
  */
 
 import { loadEmoji, emojiGridHtml, emojiEditorImg, stripEmojiImgs, insertToken } from './emoji.js'
+import '../media.js' // 共享媒体工具（globalThis.XWMedia），与前台 site.js 同一份实现
 
 function esc(s) {
   return String(s ?? '')
@@ -50,79 +51,12 @@ function tierOptionsHtml(minTier) {
   <option value="member"${sel === 'member' ? ' selected' : ''}>会员密码可见${mark('member')}</option>`
 }
 
-/* 动态 file input 必须先挂到 DOM 再 click：iOS Safari 对游离节点的选图器能打开、
- * 能选照片，但 change 不回填（文件永远回不到页面），上传静默失败且无任何提示——
- * 手机上「选了图却没动静」即此。挂 body 隐藏，读完文件 / 用户取消即摘除。
- * app.js 的媒体库 / 头像 /favicon / OG 卡图与编辑器图片、视频、封面共用此入口。 */
-export function pickFiles(accept, multiple, onFiles) {
-  const input = document.createElement('input')
-  input.type = 'file'
-  if (accept) input.accept = accept
-  if (multiple) input.multiple = true
-  input.hidden = true
-  input.addEventListener('cancel', () => input.remove())
-  input.addEventListener('change', () => {
-    const files = input.files
-    input.remove()
-    onFiles(files)
-  })
-  document.body.appendChild(input)
-  input.click()
-}
-
-/* ---------- 上传前图片压缩与 WebP 转换（编辑器/封面/OG/后台发布器共用，app.js 直接 import；
- * 前台 site.js 是同参数同行为的 ES5 手工镜像，改任一侧记得同步另一侧） ----------
- * JPEG/PNG/WebP 且「超阈值或最长边超 MAX_DIM」时：先降尺寸再编码，优先转 WebP（质量 0.75——
- * WebP 压缩率高，0.75 已是业内通行的视觉无损甜点，比同画质 JPEG 约再省三成，透明也不丢——
- * 透明 PNG / 带 alpha 的 WebP 都能转）；旧浏览器 canvas 编码不了 WebP（toBlob 静默回退
- * 成 PNG），按产物 type 识别后走 JPEG/PNG 口径（质量 0.82）：非 PNG 一律 JPEG，透明 PNG 只缩尺寸不转格式。
- * GIF（动图会压丢帧）与小且尺寸合规的图原样返回；产物不比原图小也用原图。失败时返回原文件，不阻塞上传。 */
-const IMG_COMPRESS = { MAX_DIM: 2000, MIN_BYTES: 150 * 1024, WEBP_QUALITY: 0.75, FALLBACK_QUALITY: 0.82 }
-
-export async function compressImage(file) {
-  try {
-    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return file
-    const bmp = await createImageBitmap(file)
-    const scale = Math.min(1, IMG_COMPRESS.MAX_DIM / Math.max(bmp.width, bmp.height))
-    // 体积与尺寸都合规的直通：重编码不会更小，白耗 CPU 还平白叠一代有损
-    if (file.size <= IMG_COMPRESS.MIN_BYTES && scale >= 1) {
-      bmp.close?.()
-      return file
-    }
-    const w = Math.max(1, Math.round(bmp.width * scale))
-    const h = Math.max(1, Math.round(bmp.height * scale))
-    const cv = document.createElement('canvas')
-    cv.width = w
-    cv.height = h
-    cv.getContext('2d').drawImage(bmp, 0, 0, w, h)
-    const webp = await new Promise((r) => cv.toBlob(r, 'image/webp', IMG_COMPRESS.WEBP_QUALITY))
-    if (webp?.type === 'image/webp') {
-      bmp.close?.()
-      if (webp.size >= file.size) return file
-      const name = (file.name || 'image').replace(/\.[^.]+$/, '') + '.webp'
-      return new File([webp], name, { type: 'image/webp' })
-    }
-    const toJpeg = file.type !== 'image/png' || !hasAlpha(bmp)
-    bmp.close?.()
-    if (scale >= 1 && !toJpeg) return file
-    const blob = await new Promise((r) => cv.toBlob(r, toJpeg ? 'image/jpeg' : 'image/png', IMG_COMPRESS.FALLBACK_QUALITY))
-    if (!blob || blob.size >= file.size) return file
-    const name = (file.name || 'image').replace(/\.[^.]+$/, '') + (toJpeg ? '.jpg' : '.png')
-    return new File([blob], name, { type: toJpeg ? 'image/jpeg' : 'image/png' })
-  } catch {
-    return file
-  }
-}
-
-function hasAlpha(bmp) {
-  // 抽样画到 1x1 看平均透明度：不透明 PNG 转 JPEG 更划算
-  const cv = document.createElement('canvas')
-  cv.width = cv.height = 1
-  const ctx = cv.getContext('2d')
-  ctx.drawImage(bmp, 0, 0, 1, 1)
-  const d = ctx.getImageData(0, 0, 1, 1).data
-  return d[3] < 250
-}
+/* ---------- 选文件 / 图片压缩：统一由 ../media.js（globalThis.XWMedia）提供 ----------
+ * 编辑器图片、视频、封面、OG 图、后台媒体库与前台发布器共用同一份实现；
+ * 这里按旧签名（accept, multiple, onFiles）转出，app.js 的既有 import 不用改。 */
+const XW = window.XWMedia
+export const pickFiles = XW.pickFiles
+export const compressImage = XW.compressImage
 
 /* ---------- OG 分享卡图：标题 + 底图绘成 1200x630 PNG ----------
  * 底图取封面/正文首图，没有则用主题色渐变兜底；标题自动换行居中。 */

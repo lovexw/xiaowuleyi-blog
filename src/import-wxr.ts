@@ -175,35 +175,6 @@ export function extractText(block: string, tag: string): string | null {
   return decodeXmlEntities(inner.trim())
 }
 
-/** 提取 block 内全部 <tag>…</tag> 文本（category / postmeta 这类重复标签） */
-export function extractAllText(block: string, tag: string): string[] {
-  const out: string[] = []
-  let from = 0
-  for (;;) {
-    const openA = findTop(block, `<${tag}>`, from)
-    const openB = findTop(block, `<${tag} `, from)
-    let openStart: number
-    if (openA === -1 && openB === -1) break
-    if (openA === -1) openStart = openB
-    else if (openB === -1) openStart = openA
-    else openStart = Math.min(openA, openB)
-    const innerStart = block.indexOf('>', openStart)
-    if (innerStart === -1) break
-    const close = findTop(block, `</${tag}>`, innerStart)
-    if (close === -1) break
-    const inner = block.slice(innerStart + 1, close)
-    if (inner.startsWith('<![CDATA[')) {
-      const body = inner.slice(9)
-      const closeCd = body.indexOf(']]>')
-      out.push(closeCd === -1 ? body : body.slice(0, closeCd))
-    } else {
-      out.push(decodeXmlEntities(inner.trim()))
-    }
-    from = close + tag.length + 3
-  }
-  return out
-}
-
 /** 提取带属性的重复标签（WXR 的 <category domain="category" nicename="…">名</category>） */
 export function extractCategoryTags(block: string): { name: string; domain: string; nicename: string }[] {
   const out: { name: string; domain: string; nicename: string }[] = []

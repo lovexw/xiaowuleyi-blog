@@ -1,11 +1,11 @@
 /**
- * 前台静态资源的内容寻址版本号（2026-11）：让改过的 site.js / share-card.js 不必靠
+ * 前台静态资源的内容寻址版本号（2026-11）：让改过的 media.js / site.js / share-card.js 不必靠
  * Cmd+Shift+R 强制刷新、也不必去 Cloudflare 后台手动 Purge 才生效。
  *
  * 病根：HTML 里写死 `<script src="/site.js">`，浏览器按 max-age 把它缓存住。部署后
  * 文件内容变了、URL 却没变，浏览器连问都不会问源站，用户只能强刷或清 CDN 缓存。
  *
- * 做法：服务端启动时对 public/site.js + share-card.js 算一次内容哈希，作为 `?v=` 挂到
+ * 做法：服务端启动时对 VERSIONED_ASSET_PATHS 列出的全部脚本算一次内容哈希，作为 `?v=` 挂到
  * HTML 的 script URL 上。内容一变 URL 就变 → 浏览器必然重新下载；内容不变 URL 不变 →
  * 可以给一年 immutable，复访零请求。纯内容寻址，不依赖构建步骤、不依赖 git、不改文件名，
  * Cloudflare Workers assets 与自托管 Node 共用同一套物理路径。
@@ -42,6 +42,7 @@ export function assetUrl(path: string): string {
  * 后台三个模块必须同进同出——它们互有静态 import，版本不一致 import map 就对不上。
  */
 export const VERSIONED_ASSET_PATHS = [
+  '/media.js',
   '/site.js',
   '/share-card.js',
   '/podcast.js',
@@ -75,7 +76,9 @@ export function injectAdminAssetVersion(html: string, version: string): string {
   if (!/^[a-f0-9]{8,32}$/i.test(version)) return html
   if (!html.includes(ADMIN_ENTRY_TAG)) return html
   const q = `?v=${version.toLowerCase()}`
-  const imports = ADMIN_MODULES.map((f) => `"./${f}":"./${f}${q}"`).join(',')
+  // ../media.js 是前后台共用的经典脚本（挂在 globalThis.XWMedia），后台模块以副作用 import 引入；
+  // 同样要映射版本，否则它会命中浏览器缓存里的旧媒体工具（4 小时）
+  const imports = [...ADMIN_MODULES.map((f) => `"./${f}":"./${f}${q}"`), `"../media.js":"../media.js${q}"`].join(',')
   const injected = `<script type="importmap">{"imports":{${imports}}}</script>\n<script type="module" src="./app.js${q}"></script>`
   return html.replace(ADMIN_ENTRY_TAG, injected)
 }

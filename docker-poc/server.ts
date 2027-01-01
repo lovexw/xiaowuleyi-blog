@@ -60,7 +60,7 @@ const TRUST_PROXY: 'cf' | 'proxy' | 'off' =
 // dist/.. = docker-poc/；Docker 里保持同样层级，仅 TENANTS_DIR 用环境变量指到挂载卷
 const PUBLIC_ROOT = path.resolve(process.env.PUBLIC_ROOT || path.resolve(__dirname, '../../public'))
 /**
- * 前台 JS 内容寻址版本：把 public/site.js + share-card.js 的内容哈希挂到 HTML 的 ?v= 上。
+ * 前台 JS 内容寻址版本：把共享/前台脚本（见 VERSIONED_ASSET_PATHS）的内容哈希挂到 HTML 的 ?v= 上。
  * 只在启动时算一次，不进请求热路径；任一文件改动 → 版本变 → 浏览器必然重新下载，
  * 从此改前端不必让用户 Cmd+Shift+R、也不必去 CF 后台手动 Purge。
  * 文件缺失按空算并继续启动（裁剪镜像 / 旧快照），不让静态资源拖垮整个进程。

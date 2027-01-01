@@ -1,6 +1,14 @@
 /* 博客号后台 SPA（原生 ES Module，无构建依赖） */
 import { flushEditorSave, mountEditor, disposeEditor, pickFiles, compressImage } from './editor.js'
 import { loadEmoji, emojiGridHtml, insertToken } from './emoji.js'
+import '../media.js' // 共享媒体工具（globalThis.XWMedia），与前台 site.js 同一份实现
+
+const XW = window.XWMedia
+const VIDEO_MAX_BYTES = XW.VIDEO_MAX_BYTES
+const VIDEO_ACCEPT = XW.VIDEO_ACCEPT
+const isVideoFile = XW.isVideoFile
+const prepareVideo = XW.prepareVideo
+const grabVideoPoster = XW.grabVideoPoster
 
 const $app = document.getElementById('app')
 const $toastSlot = document.getElementById('toast-slot')
@@ -1356,6 +1364,10 @@ async function viewWeibo() {
     }
   }
   const onBlur = () => resetDropUi()
+  // Esc 取消拖拽：兜底收起遮罩，不让它残留
+  const onKey = (e) => {
+    if (e.key === 'Escape') resetDropUi()
+  }
   const onDrop = async (e) => {
     if (!composer.isConnected) return cleanupWeiboDrop?.()
     const files = dropFiles(e)
@@ -1370,6 +1382,7 @@ async function viewWeibo() {
     document.removeEventListener('dragover', onDragOver)
     document.removeEventListener('dragleave', onDragLeave)
     document.removeEventListener('drop', onDrop)
+    document.removeEventListener('keydown', onKey)
     window.removeEventListener('blur', onBlur)
     dropMask.remove()
     if (cleanupWeiboDrop === cleanup) cleanupWeiboDrop = null
@@ -1380,6 +1393,7 @@ async function viewWeibo() {
   document.addEventListener('dragover', onDragOver)
   document.addEventListener('dragleave', onDragLeave)
   document.addEventListener('drop', onDrop)
+  document.addEventListener('keydown', onKey)
   window.addEventListener('blur', onBlur)
 
   async function saveWeibo(status) {
@@ -4845,117 +4859,8 @@ async function viewSettings() {
  * 优先转 WebP（质量 0.75，透明不丢），旧浏览器回退 JPEG/PNG（0.82）；GIF 动图会压丢帧，原样直传；
  * 产物不比原图小用原图；失败回退原文件。 */
 
-/* ---------------- 微博视频工具（B19）：体积上限与 src/store.ts MAX_UPLOAD_BYTES 同口径 ---------------- */
-const VIDEO_MAX_BYTES = 25 * 1024 * 1024
-// accept 用 video/*：iOS 的「照片图库」选择器按 accept 过滤，只列 video/mp4 会把 iPhone 拍的
-// .mov 视频整批筛掉（图库里一个视频都不显示）；真正的格式把关在 prepareVideo 里做
-const VIDEO_ACCEPT = 'video/*'
-const VIDEO_EXT_RE = /\.(mp4|webm|mov)$/i
-/** 选中的文件按视频处理（真正的格式判定在 prepareVideo）；少数安卓浏览器 file.type 为空，按扩展名兜底 */
-const isVideoFile = (f) => !!f && (/^video\//i.test(f.type || '') || (!f.type && VIDEO_EXT_RE.test(f.name || '')))
-
-/**
- * ISO-BMFF 容器归一化：iPhone 拍的是 .mov（ftyp 主品牌 'qt  '），结构本就是 ISO-BMFF，
- * 但浏览器与「只收 mp4/webm」的上传端点都不认 QuickTime 容器。这里原地把 ftyp 里的 'qt  '
- * 改写成 'isom'（标准 mp4 品牌）：H.264 / AAC 的 iPhone 视频改完即全平台可放。
- * 改了返回 true；没找到 ftyp 或品牌不是 qt 返回 false。
- */
-function patchFtypBrand(head) {
-  let at = -1
-  for (let i = 0; i + 8 <= head.length; i++) {
-    if (head[i] === 0x66 && head[i + 1] === 0x74 && head[i + 2] === 0x79 && head[i + 3] === 0x70) {
-      at = i // 'ftyp'
-      break
-    }
-  }
-  if (at < 4) return false
-  const size = (head[at - 4] << 24) | (head[at - 3] << 16) | (head[at - 2] << 8) | head[at - 1]
-  const end = size > 16 && size <= head.length ? at - 4 + size : head.length
-  let patched = false
-  for (let j = at + 4; j + 4 <= end; j += 4) {
-    // 品牌位按 4 字节对齐：'qt  ' 与 'qt' 两种写法都认
-    if (head[j] === 0x71 && head[j + 1] === 0x74 && (head[j + 2] === 0x20 || head[j + 3] === 0x20)) {
-      head[j] = 0x69 // i
-      head[j + 1] = 0x73 // s
-      head[j + 2] = 0x6f // o
-      head[j + 3] = 0x6d // m
-      patched = true
-    }
-  }
-  return patched
-}
-
-/** 粗略探测有没有 HEVC（'hvc1' / 'hev1' 样本描述）：moov 在头或在尾，前后各扫 1MB 就够 */
-async function detectHevc(file) {
-  const MAX = 1024 * 1024
-  const parts = [file.slice(0, Math.min(MAX, file.size))]
-  if (file.size > MAX) parts.push(file.slice(Math.max(0, file.size - MAX)))
-  for (const p of parts) {
-    const b = new Uint8Array(await p.arrayBuffer())
-    for (let j = 0; j + 4 <= b.length; j++) {
-      if (
-        (b[j] === 0x68 && b[j + 1] === 0x76 && b[j + 2] === 0x63 && b[j + 3] === 0x31) ||
-        (b[j] === 0x68 && b[j + 1] === 0x65 && b[j + 2] === 0x76 && b[j + 3] === 0x31)
-      )
-        return true
-    }
-  }
-  return false
-}
-
-/** 上传前的视频整理：mp4 / webm 原样（但仍要探一次编码，好如实提示 HEVC）；ISO-BMFF 的 .mov 改写成 mp4；其余格式回 error */
-async function prepareVideo(file) {
-  if (/^video\/(mp4|webm)$/i.test(file.type || '') || (!file.type && /\.(mp4|webm)$/i.test(file.name || '')))
-    return { file, hevc: await detectHevc(file) }
-  const head = new Uint8Array(await file.slice(0, 64).arrayBuffer())
-  if (!patchFtypBrand(head)) return { error: true }
-  const name = (file.name || 'video').replace(/\.[^.]+$/, '') + '.mp4'
-  return { file: new File([head, file.slice(64)], name, { type: 'video/mp4' }), hevc: await detectHevc(file) }
-}
-/** 抽视频第一帧当封面帧（最长边压到 1280 省体积）：失败 / 超时 resolve(null)，卡片退化成无封面 */
-function grabVideoPoster(file) {
-  return new Promise((resolve) => {
-    let settled = false
-    let url = ''
-    const finish = (shot) => {
-      if (settled) return
-      settled = true
-      try {
-        URL.revokeObjectURL(url)
-      } catch (e) {
-        /* 忽略 */
-      }
-      resolve(shot)
-    }
-    try {
-      url = URL.createObjectURL(file)
-    } catch (e) {
-      return finish(null)
-    }
-    const v = document.createElement('video')
-    v.preload = 'auto'
-    v.muted = true
-    v.setAttribute('playsinline', '')
-    v.addEventListener('loadeddata', () => {
-      try {
-        const sw = v.videoWidth || 0
-        const sh = v.videoHeight || 0
-        if (!sw || !sh) return finish(null)
-        const scale = Math.min(1, 1280 / Math.max(sw, sh))
-        const cv = document.createElement('canvas')
-        cv.width = Math.max(1, Math.round(sw * scale))
-        cv.height = Math.max(1, Math.round(sh * scale))
-        cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height)
-        cv.toBlob((blob) => finish(blob ? { blob, w: sw, h: sh } : null), 'image/jpeg', 0.82)
-      } catch (e) {
-        finish(null)
-      }
-    })
-    v.addEventListener('error', () => finish(null))
-    setTimeout(() => finish(null), 10000)
-    v.src = url
-  })
-}
+/* ---------------- 微博视频（B19）：容器归一化 / HEVC 探测 / 封面帧来自共享 media.js（XWMedia） ----------------
+ * 体积上限与 src/store.ts MAX_UPLOAD_BYTES 同口径；格式只认文件头（与前台发布器同一套实现）。 */
 
 /** 列表行里的视频缩略（与图片缩略同尺寸，播放器控件不出现） */
 function videoThumbHtml(v) {

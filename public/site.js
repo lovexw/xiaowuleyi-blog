@@ -2,7 +2,21 @@
 (function () {
   'use strict'
 
-  // 前台静态资源版本：服务端按 site.js + share-card.js 内容算好后放在 <html data-av>。
+  /* 媒体工具统一在 /media.js（globalThis.XWMedia）：本文件与后台 admin 共用同一份实现。
+   * 脚本由 render.ts 排在 site.js 之前（同为 defer，按顺序执行），这里只取别名，调用点不变。 */
+  var XWMedia = window.XWMedia || {}
+  var compressImage = XWMedia.compressImage
+  var pickFiles = XWMedia.pickFiles
+  var isVideoFile = XWMedia.isVideoFile
+  var uploadVideo = XWMedia.uploadVideo
+  var fmtSize = XWMedia.fmtSize
+  var fmtDuration = XWMedia.fmtDuration
+  var readVideoMeta = XWMedia.readVideoMeta
+  var grabVideoPoster = XWMedia.grabVideoPoster
+  var VIDEO_MAX_BYTES = XWMedia.VIDEO_MAX_BYTES
+  var VIDEO_ACCEPT = XWMedia.VIDEO_ACCEPT
+
+  // 前台静态资源版本：服务端按参与版本化的脚本内容算好后放在 <html data-av>。
   // 按需加载的模块必须拼同一个 ?v=，否则分享卡片改了仍旧拿浏览器缓存里的旧文件。
   // 老版本 HTML（CDN 边缘副本）没有这个属性时退回原路径，与改动前行为一致。
   var AV = document.documentElement.getAttribute('data-av') || ''
@@ -84,62 +98,6 @@
     /* replaceState 不可用就留着参数，无害 */
   }
 
-  /* ---------------- 上传前图片压缩与 WebP 转换（前台发布器；后台 editor.js 是同参数同逻辑的 ES Module 原版，改任一侧记得同步另一侧） ----------------
-   * JPEG/PNG/WebP 且「超阈值或最长边超 2000px」：先降尺寸再编码，优先转 WebP（质量 0.75——
-   * WebP 压缩率高，0.75 已是业内通行的视觉无损甜点，比同画质 JPEG 约再省三成，透明不丢）；
-   * 旧浏览器编码不了 WebP 时回退 JPEG/PNG 口径（质量 0.82，透明 PNG 只缩尺寸不转格式）；
-   * GIF 动图会压丢帧原样直传；小且尺寸合规的图直通；产物不比原图小则用原图；失败回退原文件。 */
-  var IMG_COMPRESS = { MAX_DIM: 2000, MIN_BYTES: 150 * 1024, WEBP_QUALITY: 0.75, FALLBACK_QUALITY: 0.82 }
-
-  function hasAlphaSampled(bmp) {
-    var cv = document.createElement('canvas')
-    cv.width = cv.height = 1
-    var ctx = cv.getContext('2d')
-    ctx.drawImage(bmp, 0, 0, 1, 1)
-    var d = ctx.getImageData(0, 0, 1, 1).data
-    return d[3] < 250
-  }
-
-  function compressImage(file) {
-    return new Promise(function (resolve) {
-      if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return resolve(file)
-      createImageBitmap(file)
-        .then(function (bmp) {
-          var scale = Math.min(1, IMG_COMPRESS.MAX_DIM / Math.max(bmp.width, bmp.height))
-          // 体积与尺寸都合规的直通：重编码不会更小，白耗 CPU 还平白叠一代有损
-          if (file.size <= IMG_COMPRESS.MIN_BYTES && scale >= 1) {
-            bmp.close && bmp.close()
-            return resolve(file)
-          }
-          var w = Math.max(1, Math.round(bmp.width * scale))
-          var h = Math.max(1, Math.round(bmp.height * scale))
-          var cv = document.createElement('canvas')
-          cv.width = w
-          cv.height = h
-          cv.getContext('2d').drawImage(bmp, 0, 0, w, h)
-          cv.toBlob(function (webp) {
-            if (webp && webp.type === 'image/webp') {
-              bmp.close && bmp.close()
-              if (webp.size >= file.size) return resolve(file)
-              var wname = (file.name || 'image').replace(/\.[^.]+$/, '') + '.webp'
-              return resolve(new File([webp], wname, { type: 'image/webp' }))
-            }
-            var toJpeg = file.type !== 'image/png' || !hasAlphaSampled(bmp)
-            bmp.close && bmp.close()
-            if (scale >= 1 && !toJpeg) return resolve(file)
-            cv.toBlob(function (blob) {
-              if (!blob || blob.size >= file.size) return resolve(file)
-              var name = (file.name || 'image').replace(/\.[^.]+$/, '') + (toJpeg ? '.jpg' : '.png')
-              resolve(new File([blob], name, { type: toJpeg ? 'image/jpeg' : 'image/png' }))
-            }, toJpeg ? 'image/jpeg' : 'image/png', IMG_COMPRESS.FALLBACK_QUALITY)
-          }, 'image/webp', IMG_COMPRESS.WEBP_QUALITY)
-        })
-        .catch(function () {
-          resolve(file)
-        })
-    })
-  }
-
   // 与后端 weiboTime 保持一致：今年「10月3日 14:20」，往年带年份
   // 统一按北京时间（UTC+8）口径：+8h 后用 getUTC* 取墙上时间，
   // 与服务端 SSR 渲染同源，避免 0-8 点内容跨天、同屏两套时区
@@ -184,259 +142,7 @@
     return compressImage(file).then(uploadImage)
   }
 
-  /* ---------------- 微博视频（B19）：一条微博最多 1 个视频，≤25MB ----------------
-   * 体积与类型口径跟 src/store.ts 的 MAX_UPLOAD_BYTES / 上传白名单一致；少数安卓浏览器
-   * file.type 为空，按扩展名兜底。上传走 XHR 是为了 upload.onprogress——25MB 不能是一段无声的等待。
-   * 元数据与封面帧都是 best-effort：拿不到就退化成无封面卡，绝不阻塞发布。
-   */
-  var VIDEO_MAX_BYTES = 25 * 1024 * 1024
-  // accept 用 video/*：iOS 的「照片图库」选择器按 accept 过滤，只列 video/mp4 会把 iPhone 拍的
-  // .mov 视频整批筛掉（图库里一个视频都不显示，2026-10-13 站长手机实测）；格式把关改到上传前做
-  var VIDEO_ACCEPT = 'video/*'
-  var VIDEO_EXT_RE = /\.(mp4|webm|mov)$/i
-
-  /** 选中的文件按视频处理（真正的格式判定在 prepareVideo：能归一化成 mp4 的才算） */
-  function isVideoFile(f) {
-    if (!f) return false
-    return /^video\//i.test(f.type || '') || (!f.type && VIDEO_EXT_RE.test(f.name || ''))
-  }
-
-  /** ISO-BMFF 容器归一化：iPhone 拍的是 .mov（ftyp 主品牌 'qt  '），结构本就是 ISO-BMFF，
-   *  但浏览器与「只收 mp4/webm」的上传端点都不认 QuickTime 容器。这里原地把 ftyp 里的
-   *  'qt  ' 品牌改写成 'isom'（= 标准 mp4 品牌），H.264 / AAC 的 iPhone 视频改完即全平台可放。
-   *  head 是文件头若干字节的 Uint8Array；改了返回 true，没找到 ftyp / 品牌不是 qt 返回 false。 */
-  function patchFtypBrand(head) {
-    var at = -1
-    for (var i = 0; i + 8 <= head.length; i++) {
-      if (head[i] === 0x66 && head[i + 1] === 0x74 && head[i + 2] === 0x79 && head[i + 3] === 0x70) {
-        at = i // 'ftyp'
-        break
-      }
-    }
-    if (at < 4) return false
-    var size = (head[at - 4] << 24) | (head[at - 3] << 16) | (head[at - 2] << 8) | head[at - 1]
-    var end = size > 16 && size <= head.length ? at - 4 + size : head.length
-    var patched = false
-    for (var j = at + 4; j + 4 <= end; j += 4) {
-      // 品牌位按 4 字节对齐：'qt  ' 与 'qt' 两种写法都认
-      if (head[j] === 0x71 && head[j + 1] === 0x74 && (head[j + 2] === 0x20 || head[j + 3] === 0x20)) {
-        head[j] = 0x69 // i
-        head[j + 1] = 0x73 // s
-        head[j + 2] = 0x6f // o
-        head[j + 3] = 0x6d // m
-        patched = true
-      }
-    }
-    return patched
-  }
-
-  /** 粗略探测有没有 HEVC（'hvc1' / 'hev1' 样本描述）：moov 可能在文件头也可能在尾，
-   *  前后各扫 1MB 就够（超过 25MB 的视频本来也传不上来）。找不到一律当没有，不打扰用户。 */
-  function detectHevc(file) {
-    var MAX = 1024 * 1024
-    var parts = [file.slice(0, Math.min(MAX, file.size))]
-    if (file.size > MAX) parts.push(file.slice(Math.max(0, file.size - MAX)))
-    return Promise.all(
-      parts.map(function (p) {
-        return p.arrayBuffer()
-      })
-    ).then(function (bufs) {
-      for (var i = 0; i < bufs.length; i++) {
-        var b = new Uint8Array(bufs[i])
-        for (var j = 0; j + 4 <= b.length; j++) {
-          if (
-            (b[j] === 0x68 && b[j + 1] === 0x76 && b[j + 2] === 0x63 && b[j + 3] === 0x31) ||
-            (b[j] === 0x68 && b[j + 1] === 0x65 && b[j + 2] === 0x76 && b[j + 3] === 0x31)
-          )
-            return true
-        }
-      }
-      return false
-    })
-  }
-
-  /** 重声明视频类型（扩展名一起对齐）：给了 patchedHead 就用改写过的文件头重组（Blob 拼接零拷贝） */
-  function retypeVideo(file, mime, ext, patchedHead) {
-    var name = (file.name || 'video').replace(/\.[^.]+$/, '') + '.' + ext
-    return patchedHead
-      ? new File([patchedHead, file.slice(64)], name, { type: mime })
-      : new File([file], name, { type: mime })
-  }
-
-  /** 上传前的视频整理：**只认文件头，不信任浏览器声明的 MIME**（与服务端「只认魔数」同口径）——
-   *  - ISO-BMFF（有 ftyp）：品牌是 'qt  ' 的（iPhone 拍的 .mov）原地改写成 'isom'，其余品牌字节原样，
-   *    统一按 mp4 声明上传（本来就是同族容器），H.264 / AAC 的 iPhone 视频改完即全平台可放；
-   *  - WebM（EBML 魔数）：按 webm 声明；
-   *  - 其它容器（avi / mkv / flv…）：回 error，前端提示换格式。
-   *  只读文件头 64 字节，不把整段视频读进内存。
-   *  2026-10-13 回归：此前把「品牌无需改写」当成「不认识的格式」直接拒——macOS 把 .mp4 报成
-   *  video/quicktime（内容品牌 isom）时会误拒；现在只要有 ftyp 就照收。 */
-  function prepareVideo(file) {
-    return file
-      .slice(0, 64)
-      .arrayBuffer()
-      .then(function (buf) {
-        var head = new Uint8Array(buf)
-        // WebM：EBML 魔数 1A 45 DF A3
-        if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3)
-          return { file: retypeVideo(file, 'video/webm', 'webm'), hevc: false }
-        patchFtypBrand(head) // 有 'qt  ' 品牌就顺手改写，没有就保持字节原样
-        var hasFtyp = false
-        for (var i = 0; i + 4 <= head.length; i++) {
-          if (head[i] === 0x66 && head[i + 1] === 0x74 && head[i + 2] === 0x79 && head[i + 3] === 0x70) {
-            hasFtyp = true
-            break
-          }
-        }
-        if (!hasFtyp) return { error: true }
-        return detectHevc(file).then(function (hevc) {
-          return { file: retypeVideo(file, 'video/mp4', 'mp4', head), hevc: hevc }
-        })
-      })
-  }
-
-  function fmtSize(n) {
-    if (!n) return ''
-    if (n < 1024 * 1024) return Math.max(1, Math.round(n / 1024)) + 'KB'
-    return (n / 1024 / 1024).toFixed(1) + 'MB'
-  }
-
-  function fmtDuration(sec) {
-    var s = Math.round(sec || 0)
-    if (!s) return ''
-    var m = Math.floor(s / 60)
-    var r = s % 60
-    return m + ':' + (r < 10 ? '0' + r : r)
-  }
-
-  /** 上传视频（带百分比回调）：先做容器归一化（iPhone 的 .mov → mp4，见 prepareVideo），
-   *  再走 raw 上传。失败抛 Error，文案与服务端 jsonError 同源；成功时带上 hevc 标记供调用方提示。 */
-  function uploadVideo(file, onProgress) {
-    return prepareVideo(file).then(function (prep) {
-      if (prep.error) throw new Error('只支持 MP4 / WebM 视频')
-      return uploadVideoRaw(prep.file, onProgress).then(function (d) {
-        // 服务端嗅探出的编码是权威（客户端只读文件头，可能漏判）；任一侧认出来都算 HEVC
-        d.hevc = prep.hevc || d.codec === 'hevc'
-        return d
-      })
-    })
-  }
-
-  /** 真正发往 /admin/upload 的那一步（XHR 取进度） */
-  function uploadVideoRaw(file, onProgress) {
-    return new Promise(function (resolve, reject) {
-      var xhr = new XMLHttpRequest()
-      xhr.open('POST', '/api/admin/upload')
-      // 不收 json：413 这类响应体是纯文本（「请求体过大」），按 json 读会变成 null，
-      // 页面只显示笼统的「上传失败」——2026-10-13 那次 413 就是这么被藏住的
-      xhr.upload.onprogress = function (e) {
-        if (e.lengthComputable && onProgress) onProgress(Math.round((e.loaded / e.total) * 100))
-      }
-      xhr.onload = function () {
-        var d = {}
-        try {
-          d = JSON.parse(xhr.responseText || '{}') || {}
-        } catch (e) {
-          d = {}
-        }
-        if (xhr.status >= 200 && xhr.status < 300 && d.url) return resolve(d)
-        var serverMsg = d.error || (xhr.status >= 500 ? '服务器开小差了，请稍后再试' : (xhr.responseText || '').trim())
-        reject(new Error(serverMsg ? serverMsg.slice(0, 80) : '上传失败' + '（HTTP ' + xhr.status + '）'))
-      }
-      xhr.onerror = function () {
-        reject(new Error('网络错误，上传失败'))
-      }
-      var fd = new FormData()
-      fd.append('file', file)
-      xhr.send(fd)
-    })
-  }
-
-  /** 读视频元数据（宽高 + 时长）：只用于提示语与无封面时的占位比例，失败回调 null */
-  function readVideoMeta(file, cb) {
-    var url = ''
-    var settled = false
-    function finish(m) {
-      if (settled) return
-      settled = true
-      try {
-        URL.revokeObjectURL(url)
-      } catch (e) {
-        /* 老浏览器没有 revokeObjectURL 也不影响 */
-      }
-      cb(m)
-    }
-    try {
-      url = URL.createObjectURL(file)
-    } catch (e) {
-      return cb(null)
-    }
-    var v = document.createElement('video')
-    v.preload = 'metadata'
-    v.muted = true
-    v.addEventListener('loadedmetadata', function () {
-      finish({ w: v.videoWidth || 0, h: v.videoHeight || 0, duration: v.duration || 0 })
-    })
-    v.addEventListener('error', function () {
-      finish(null)
-    })
-    setTimeout(function () {
-      finish(null)
-    }, 6000)
-    v.src = url
-  }
-
-  /** 抽第一帧当封面帧（最长边压到 1280 省体积）：失败 / 超时回调 null，卡片退化成无封面 */
-  function grabVideoPoster(file, cb) {
-    var url = ''
-    var settled = false
-    function finish(shot) {
-      if (settled) return
-      settled = true
-      try {
-        URL.revokeObjectURL(url)
-      } catch (e) {
-        /* 同上 */
-      }
-      cb(shot)
-    }
-    try {
-      url = URL.createObjectURL(file)
-    } catch (e) {
-      return cb(null)
-    }
-    var v = document.createElement('video')
-    v.preload = 'auto'
-    v.muted = true
-    v.setAttribute('playsinline', '')
-    v.setAttribute('webkit-playsinline', '')
-    v.addEventListener('loadeddata', function () {
-      try {
-        var sw = v.videoWidth || 0
-        var sh = v.videoHeight || 0
-        if (!sw || !sh) return finish(null)
-        var scale = Math.min(1, 1280 / Math.max(sw, sh))
-        var cv = document.createElement('canvas')
-        cv.width = Math.max(1, Math.round(sw * scale))
-        cv.height = Math.max(1, Math.round(sh * scale))
-        cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height)
-        cv.toBlob(function (blob) {
-          finish(blob ? { blob: blob, w: sw, h: sh } : null)
-        }, 'image/jpeg', 0.82)
-      } catch (e) {
-        finish(null)
-      }
-    })
-    v.addEventListener('error', function () {
-      finish(null)
-    })
-    setTimeout(function () {
-      finish(null)
-    }, 10000)
-    v.src = url
-  }
-
-  /** 视频预览块（发布器与卡片编辑器共用）：复用图片格样式，进度看按钮文字 */
+  /** 视频预览块（发布器与卡片编辑器共用，由统一编辑器内核调用）：复用图片格样式 */
   function videoTileHtml(v, meta) {
     var poster = v.poster ? ' poster="' + esc(v.poster) + '"' : ''
     return (
@@ -445,27 +151,6 @@
       '<button type="button" class="wb-composer-tile-del" data-video-del title="' + '移除' + '">×</button>' +
       '</span>'
     )
-  }
-
-  // 动态 file input 必须先挂到 DOM 再 click：iOS Safari 对游离节点的选图器能打开、
-  // 能选照片，但 change 不回填（文件永远回不到页面），上传静默失败且无任何提示——
-  // 手机上「选了图却没动静」即此。挂 body 隐藏，读完文件 / 用户取消即摘除。
-  function pickFiles(opts, onFiles) {
-    var input = document.createElement('input')
-    input.type = 'file'
-    if (opts.accept) input.accept = opts.accept
-    if (opts.multiple) input.multiple = true
-    input.hidden = true
-    input.addEventListener('cancel', function () {
-      input.remove()
-    })
-    input.addEventListener('change', function () {
-      var files = input.files
-      input.remove()
-      onFiles(files)
-    })
-    document.body.appendChild(input)
-    input.click()
   }
 
   /* ---------------- 顶部导航「分类话题」折叠菜单：点外部 / Esc 收起 ----------------
@@ -1257,23 +942,343 @@
     true
   )
 
+  /* ---------------- 微博编辑器内核：顶部发布框与卡片内联编辑共用（ES5，无构建链） ----------------
+   * 同一套配图 / 视频上传、进度、封面帧、计数、提示与整页拖拽；外壳只负责
+   * 「发布还是保存」「引用条」「保存后怎么更新页面」。改这里两个入口同时生效。 */
+  var WB_MAX_IMAGES = 9
+  var WB_MAX_CHARS = 5000
+
+  /* ---- 整页拖拽投放：整个页面都是投放区 ----
+   * 原先只在发布框那一小块监听 drop，拖偏一点浏览器就会直接打开视频、把写了一半的草稿顶掉。
+   * 所有挂载的投放区共用一套 document 级监听，只有最上层（最后挂载）接管 Drop：
+   * 页面同时开着顶部发布框和卡片内联编辑时，关掉编辑自动退回发布框。
+   * 遮罩 CSS 默认 display:none，只有拖入带 Files 的内容（dragenter / dragover）才加 is-on 显示。
+   * 不要改成创建时就可见再靠属性藏——2026-12-30 线上事故：漏设初始隐藏后一进微博页就一直盖着。 */
+  var dropZones = []
+  var dropDepth = 0
+  // 不用展开语法 / Array.prototype.includes 读 dataTransfer.types / files：Safari 的 DOMStringList / FileList 不保证可迭代
+  function hasDraggedFiles(e) {
+    var types = e.dataTransfer && e.dataTransfer.types
+    if (!types) return false
+    for (var i = 0; i < types.length; i++) if (types[i] === 'Files') return true
+    return false
+  }
+  function dropFiles(e) {
+    var list = e.dataTransfer && e.dataTransfer.files
+    var out = []
+    if (list) for (var i = 0; i < list.length; i++) out.push(list[i])
+    return out
+  }
+  function topDropZone() {
+    return dropZones.length ? dropZones[dropZones.length - 1] : null
+  }
+  function resetDropUi() {
+    dropDepth = 0
+    for (var i = 0; i < dropZones.length; i++) {
+      dropZones[i].mask.classList.remove('is-on')
+      dropZones[i].form.classList.remove('is-dragover')
+    }
+  }
+  function showDropUi() {
+    var z = topDropZone()
+    if (!z) return
+    z.mask.classList.add('is-on')
+    z.form.classList.add('is-dragover')
+  }
+  // 拖出浏览器窗口时 relatedTarget 为空（部分浏览器坐标为 0,0）：直接整体收起，免得 depth 归不了零把遮罩钉在页面上
+  function dropLeftWindow(e) {
+    return !e.relatedTarget || (e.clientX <= 0 && e.clientY <= 0)
+  }
+  document.addEventListener('dragenter', function (e) {
+    if (!hasDraggedFiles(e) || !topDropZone()) return
+    e.preventDefault()
+    dropDepth++
+    showDropUi()
+  })
+  document.addEventListener('dragover', function (e) {
+    if (!hasDraggedFiles(e) || !topDropZone()) return
+    e.preventDefault()
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+    showDropUi()
+  })
+  document.addEventListener('dragleave', function (e) {
+    if (dropDepth <= 0) return
+    if (dropLeftWindow(e)) return resetDropUi()
+    dropDepth--
+    if (dropDepth === 0) resetDropUi()
+  })
+  // 拖拽被 Esc 取消 / 窗口失焦：兜底收起，不让遮罩残留
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') resetDropUi()
+  })
+  window.addEventListener('blur', resetDropUi)
+  document.addEventListener('drop', function (e) {
+    var zone = topDropZone()
+    if (!zone) return
+    var files = dropFiles(e)
+    if (!files.length) return resetDropUi()
+    e.preventDefault()
+    resetDropUi()
+    if (zone.form.scrollIntoView) zone.form.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    zone.onFiles(files)
+  })
+  function mountDropZone(form, onFiles, hint) {
+    var mask = document.createElement('div')
+    mask.className = 'wb-drop-mask'
+    mask.setAttribute('aria-hidden', 'true')
+    mask.innerHTML =
+      '<div class="wb-drop-card"><div class="wb-drop-title">松开即可上传</div>' +
+      '<div class="wb-drop-sub">' + (hint || '视频 / 图片会添加到上方微博发布框') + '</div></div>'
+    document.body.appendChild(mask)
+    var zone = { form: form, onFiles: onFiles, mask: mask }
+    dropZones.push(zone)
+    resetDropUi()
+    return function () {
+      var i = dropZones.indexOf(zone)
+      if (i >= 0) dropZones.splice(i, 1)
+      mask.remove()
+      resetDropUi()
+    }
+  }
+
+  function mountWeiboEditor(form, opts) {
+    opts = opts || {}
+    var textarea = opts.textarea || form.querySelector('.wb-composer-textarea')
+    var tiles = opts.tiles || form.querySelector('.wb-composer-tiles')
+    // 收紧选择器：表情按钮（wxqAttachButton 插的，带 data-wxq-btn）也带 .wb-composer-add 类，
+    // 裸 querySelector 会取到它——「加图」标签会被刷到表情按钮上、点它还会弹出选图器
+    var addBtn = opts.addBtn !== undefined ? opts.addBtn : form.querySelector('.wb-composer-add:not([data-wxq-btn])')
+    var countEl = opts.countEl || form.querySelector('.wb-composer-count')
+    var tipEl = opts.tipEl || form.querySelector('.wb-composer-tip')
+    var videoBox = opts.videoBox || form.querySelector('.wb-composer-video')
+    var images = []
+    var video = null // 单视频（B19）：{ url, poster, w, h } | null
+    var videoMeta = '' // 视频预览的小字（体积 · 时长），只用于提示语与 title
+    var uploading = 0 // 在途上传计数（图 + 视频）：发布 / 保存前必须归零，否则会把没传完的媒体静默丢掉
+    var tipTimer = null
+
+    function msg(text) {
+      if (!tipEl) return
+      tipEl.textContent = text || ''
+      if (tipTimer) clearTimeout(tipTimer)
+      if (text) tipTimer = setTimeout(function () { tipEl.textContent = '' }, 4000)
+    }
+    function render() {
+      if (tiles) {
+        tiles.hidden = !images.length
+        tiles.innerHTML = tileHtml(images)
+      }
+      if (addBtn) addBtn.textContent = '加图（' + images.length + '/' + WB_MAX_IMAGES + '）'
+      if (countEl && textarea) countEl.textContent = textarea.value.length + ' / ' + WB_MAX_CHARS
+    }
+    function renderVideo() {
+      if (!videoBox) return
+      videoBox.hidden = !video
+      videoBox.innerHTML = video ? videoTileHtml(video, videoMeta) : ''
+    }
+
+    /** 加视频：单视频约束 + 类型 / 体积前置校验（省一次 25MB 白传）+ 进度 + 封面帧（best-effort） */
+    function addVideoFile(file) {
+      if (video) return msg('一条微博只能带一个视频，先移除当前视频')
+      if (!isVideoFile(file)) return msg('只支持 MP4 / WebM 视频')
+      if (file.size > VIDEO_MAX_BYTES) return msg('视频不能超过 25MB，当前 ' + fmtSize(file.size))
+      var label = addBtn ? addBtn.textContent : ''
+      uploading++
+      if (addBtn) {
+        addBtn.disabled = true
+        addBtn.textContent = '上传视频 0%'
+      }
+      // 元数据先到就先显示（时长 / 尺寸），赶在上传完成之前给回馈
+      readVideoMeta(file, function (m) {
+        if (!m) return
+        videoMeta = fmtSize(file.size) + (fmtDuration(m.duration) ? ' · ' + fmtDuration(m.duration) : '')
+        if (video && !video.w) {
+          video.w = m.w
+          video.h = m.h
+        }
+        renderVideo()
+        msg('已加视频 · ' + videoMeta)
+      })
+      uploadVideo(file, function (pct) {
+        if (addBtn) addBtn.textContent = '上传视频 ' + pct + '%'
+      })
+        .then(function (up) {
+          video = { url: up.url, poster: '', w: 0, h: 0 }
+          if (!videoMeta) videoMeta = fmtSize(file.size)
+          renderVideo()
+          // HEVC（iPhone 默认的高效格式）只在部分浏览器能放：如实提示，让站长自己决定要不要换格式
+          if (up.hevc) msg('HEVC 高效格式：Chrome / 安卓大部分浏览器放不出来（iPhone / Mac 可以，要全平台可播就导出 H.264 的 MP4）')
+          // 封面帧慢一步补传：拿不到就保持无封面（卡片照常播放），不拖慢发布
+          grabVideoPoster(file, function (shot) {
+            if (!shot || !video || video.url !== up.url) return
+            uploadImage(new File([shot.blob], 'poster.jpg', { type: 'image/jpeg' }))
+              .then(function (poster) {
+                if (!video || video.url !== up.url) return
+                video.poster = poster
+                if (!video.w) {
+                  video.w = shot.w
+                  video.h = shot.h
+                }
+                renderVideo()
+              })
+              .catch(function () {
+                /* 封面帧失败不算错误：卡片退化成无封面，视频照常可播 */
+              })
+          })
+        })
+        .catch(function (err) {
+          msg((err && err.message) || '上传失败')
+        })
+        .finally(function () {
+          uploading--
+          if (addBtn) addBtn.textContent = label
+          renderVideo()
+        })
+    }
+
+    /** 粘贴 / 拖拽 / 选择器统一入口：视频走单视频通道，其余按图片处理（同一次操作可各收一份） */
+    function addFiles(fileList) {
+      var all = Array.prototype.slice.call(fileList || [])
+      var vids = all.filter(isVideoFile)
+      if (vids.length) addVideoFile(vids[0])
+      var imgs = all.filter(function (f) { return /^image\//.test(f.type) })
+      if (!imgs.length) {
+        if (all.length && !vids.length) msg('只支持 JPG / PNG / WebP / GIF 图片')
+        return
+      }
+      var room = WB_MAX_IMAGES - images.length
+      if (room <= 0) {
+        msg('最多 ' + WB_MAX_IMAGES + ' 张图')
+        return
+      }
+      if (imgs.length > room) msg('最多 ' + WB_MAX_IMAGES + ' 张图，多出的已忽略')
+      var label = addBtn ? addBtn.textContent : ''
+      if (addBtn) addBtn.disabled = true
+      var chain = Promise.resolve()
+      imgs.slice(0, room).forEach(function (f) {
+        chain = chain.then(function () {
+          uploading++
+          if (addBtn) addBtn.textContent = '上传中 ' + (f.name || '图片').slice(0, 12) + '…'
+          return uploadCompressed(f)
+            .then(function (url) {
+              images.push(url)
+              render()
+            })
+            .finally(function () {
+              uploading--
+            })
+        })
+      })
+      chain
+        .catch(function (err) {
+          msg((err && err.message) || '上传失败')
+        })
+        .finally(function () {
+          if (addBtn) {
+            addBtn.disabled = false
+            addBtn.textContent = label
+          }
+          render()
+        })
+    }
+
+    if (tiles) {
+      tiles.addEventListener('click', function (e) {
+        var del = e.target && e.target.closest ? e.target.closest('.wb-composer-tile-del') : null
+        if (!del) return
+        images.splice(Number(del.getAttribute('data-i')), 1)
+        render()
+      })
+    }
+    if (textarea) textarea.addEventListener('input', render)
+    if (addBtn) {
+      addBtn.addEventListener('click', function () {
+        // 图片与视频共用一个入口：多选时视频只取第一个（一条微博最多 1 个视频），其余按图片走。
+        // accept 里写 video/*（不是枚举 mp4/webm）——iOS 图库按 accept 过滤，列窄了 iPhone 拍的 .mov 一个都不显示
+        pickFiles('image/jpeg,image/png,image/webp,image/gif,' + VIDEO_ACCEPT, true, function (files) {
+          addFiles(files)
+        })
+      })
+    }
+    if (videoBox) {
+      videoBox.addEventListener('click', function (e) {
+        var del = e.target && e.target.closest ? e.target.closest('[data-video-del]') : null
+        if (!del) return
+        video = null
+        videoMeta = ''
+        renderVideo()
+        msg('已移除视频')
+      })
+    }
+    // 粘贴图片：光标在输入框内 ⌘/Ctrl+V 即上传（纯文本粘贴不受影响）
+    form.addEventListener('paste', function (e) {
+      var files = Array.prototype.slice.call((e.clipboardData && e.clipboardData.files) || [])
+      if (!files.length) return
+      e.preventDefault()
+      addFiles(files)
+    })
+    var unmountDrop = mountDropZone(form, addFiles, opts.dropHint)
+    render()
+    renderVideo()
+
+    return {
+      msg: msg,
+      render: function () {
+        render()
+        renderVideo()
+      },
+      getText: function () {
+        return textarea ? textarea.value : ''
+      },
+      setText: function (text) {
+        if (textarea) textarea.value = text || ''
+        render()
+      },
+      getImages: function () {
+        return images
+      },
+      getVideo: function () {
+        return video
+      },
+      setMedia: function (list, vid) {
+        images = (list || []).slice(0, WB_MAX_IMAGES)
+        video = vid || null
+        videoMeta = ''
+        render()
+        renderVideo()
+      },
+      reset: function () {
+        if (textarea) textarea.value = ''
+        images = []
+        video = null
+        videoMeta = ''
+        render()
+        renderVideo()
+      },
+      isUploading: function () {
+        return uploading > 0
+      },
+      dispose: function () {
+        unmountDrop()
+      },
+    }
+  }
+
   /* ---------------- 前台发微博（管理员登录时微博页顶部的发布框，能力与后台发布器一致） ---------------- */
   var composerForm = document.querySelector('[data-wb-composer]')
   if (composerForm) {
-    var WB_MAX_IMAGES = 9
-    var WB_MAX_CHARS = 5000
+    var composer = mountWeiboEditor(composerForm, {
+      textarea: composerForm.querySelector('.wb-composer-textarea'),
+      tiles: composerForm.querySelector('.wb-composer-tiles'),
+      addBtn: composerForm.querySelector('.wb-composer-add:not([data-wxq-btn])'),
+      countEl: composerForm.querySelector('.wb-composer-count'),
+      tipEl: composerForm.querySelector('.wb-composer-tip'),
+      videoBox: composerForm.querySelector('.wb-composer-video'),
+      dropHint: '视频 / 图片会添加到上方微博发布框',
+    })
     var cpText = composerForm.querySelector('.wb-composer-textarea')
-    var cpTiles = composerForm.querySelector('.wb-composer-tiles')
-    var cpAdd = composerForm.querySelector('.wb-composer-add')
-    var cpCount = composerForm.querySelector('.wb-composer-count')
-    var cpTip = composerForm.querySelector('.wb-composer-tip')
-    var cpVideoBox = composerForm.querySelector('.wb-composer-video')
+    // 在 wxqAttachButton 插入表情按钮之前抓按钮清单（表情按钮也带 .wb-composer-add 类）
     var cpButtons = composerForm.querySelectorAll('.wb-composer-add, .wb-composer-draft, .wb-composer-publish')
-    var cpImages = []
-    var cpVideo = null // 单视频（B19）：{ url, poster, w, h } | null
-    var cpVideoMeta = '' // 视频预览的小字（体积 · 时长），只用于提示语与 title
-    var cpUploading = 0 // 在途上传计数（图 + 视频）：发布前必须归零，否则发布会把没传完的媒体静默丢掉
-    var cpTipTimer = null
 
     /* ---- 引用（转发）：发布框里的引用条 ----
      * 没有发布框的页面（首页流、搜索页）点「引用」直接走链接 ?quote=<id>，服务端把引用条填好；
@@ -1297,7 +1302,7 @@
     if (cpQuoteStrip) {
       cpQuoteStrip.querySelector('[data-quote-del]')?.addEventListener('click', function () {
         cpSetQuote(0, '', '')
-        cpMsg('已取消引用')
+        composer.msg('已取消引用')
       })
     }
     // 卡片底栏「引用」：只在当前页有发布框时拦下链接改成就地填充
@@ -1316,288 +1321,45 @@
       cpSetQuote(act.getAttribute('data-wb-quote'), text, '引用 · ' + (time ? time.textContent.trim() : ''))
       composerForm.scrollIntoView({ behavior: 'smooth', block: 'center' })
       if (cpText) cpText.focus({ preventScroll: true })
-      cpMsg('已引用这条微博，写点什么吧')
+      composer.msg('已引用这条微博，写点什么吧')
     })
-
-    function cpMsg(msg) {
-      if (!cpTip) return
-      cpTip.textContent = msg || ''
-      if (cpTipTimer) clearTimeout(cpTipTimer)
-      if (msg) cpTipTimer = setTimeout(function () { cpTip.textContent = '' }, 4000)
-    }
-
-    function cpRender() {
-      if (cpTiles) {
-        cpTiles.hidden = !cpImages.length
-        cpTiles.innerHTML = tileHtml(cpImages)
-      }
-      if (cpAdd) cpAdd.textContent = '加图（' + cpImages.length + '/' + WB_MAX_IMAGES + '）'
-      if (cpCount && cpText) cpCount.textContent = cpText.value.length + ' / ' + WB_MAX_CHARS
-    }
-
-    /** 视频预览（最多一个）：媒体入口统一走「加图」按钮（图片 / 视频同一个选择器，站长 2026-10-13 拍板），
-     *  这里只管预览块；单视频约束在 cpAddVideo 落点提示 */
-    function cpRenderVideo() {
-      if (cpVideoBox) {
-        cpVideoBox.hidden = !cpVideo
-        cpVideoBox.innerHTML = cpVideo ? videoTileHtml(cpVideo, cpVideoMeta) : ''
-      }
-    }
-
-    /** 加视频：单视频约束 + 类型/体积前置校验（省一次 25MB 白传）+ 进度 + 封面帧（best-effort） */
-    function cpAddVideo(file) {
-      if (cpVideo) return cpMsg('一条微博只能带一个视频，先移除当前视频')
-      if (!isVideoFile(file)) return cpMsg('只支持 MP4 / WebM 视频')
-      if (file.size > VIDEO_MAX_BYTES)
-        return cpMsg(('视频不能超过 25MB，当前 ') + fmtSize(file.size))
-      var label = cpAdd ? cpAdd.textContent : ''
-      cpUploading++
-      if (cpAdd) {
-        cpAdd.disabled = true
-        cpAdd.textContent = ('上传视频 ') + '0%'
-      }
-      // 元数据先到就先显示（时长/尺寸），赶在上传完成之前给回馈
-      readVideoMeta(file, function (m) {
-        if (!m) return
-        cpVideoMeta = fmtSize(file.size) + (fmtDuration(m.duration) ? ' · ' + fmtDuration(m.duration) : '')
-        if (cpVideo && !cpVideo.w) {
-          cpVideo.w = m.w
-          cpVideo.h = m.h
-        }
-        cpRenderVideo()
-        cpMsg(('已加视频 · ') + cpVideoMeta)
-      })
-      uploadVideo(file, function (pct) {
-        if (cpAdd) cpAdd.textContent = ('上传视频 ') + pct + '%'
-      })
-        .then(function (up) {
-          cpVideo = { url: up.url, poster: '', w: 0, h: 0 }
-          if (!cpVideoMeta) cpVideoMeta = fmtSize(file.size)
-          cpRenderVideo()
-          // HEVC（iPhone 默认的高效格式）只在部分浏览器能放：如实提示，让站长自己决定要不要换格式
-          if (up.hevc) cpMsg('HEVC 高效格式：Chrome / 安卓大部分浏览器放不出来（iPhone / Mac 可以，要全平台可播就导出 H.264 的 MP4）')
-          // 封面帧慢一步补传：拿不到就保持无封面（卡片照常播放），不拖慢发布
-          grabVideoPoster(file, function (shot) {
-            if (!shot || !cpVideo || cpVideo.url !== up.url) return
-            uploadImage(new File([shot.blob], 'poster.jpg', { type: 'image/jpeg' }))
-              .then(function (poster) {
-                if (!cpVideo || cpVideo.url !== up.url) return
-                cpVideo.poster = poster
-                if (!cpVideo.w) {
-                  cpVideo.w = shot.w
-                  cpVideo.h = shot.h
-                }
-                cpRenderVideo()
-              })
-              .catch(function () {
-                /* 封面帧失败不算错误：卡片退化成无封面，视频照常可播 */
-              })
-          })
-        })
-        .catch(function (err) {
-          cpMsg((err && err.message) || '上传失败')
-        })
-        .finally(function () {
-          cpUploading--
-          if (cpAdd) cpAdd.textContent = label
-          cpRenderVideo()
-        })
-    }
-
-    if (cpTiles) {
-      cpTiles.addEventListener('click', function (e) {
-        var del = e.target && e.target.closest ? e.target.closest('.wb-composer-tile-del') : null
-        if (!del) return
-        cpImages.splice(Number(del.getAttribute('data-i')), 1)
-        cpRender()
-      })
-    }
-    if (cpText) cpText.addEventListener('input', cpRender)
-
-    function cpAddFiles(fileList) {
-      var all = Array.prototype.slice.call(fileList || [])
-      // 拖拽 / 粘贴不看 accept，视频文件会直接落到这里：先分流到视频通道（同后台 addMediaFiles 口径）
-      var vids = all.filter(isVideoFile)
-      if (vids.length) cpAddVideo(vids[0])
-      var imgs = all.filter(function (f) { return /^image\//.test(f.type) })
-      if (!imgs.length) {
-        if (all.length && !vids.length) cpMsg('只支持 JPG / PNG / WebP / GIF 图片')
-        return
-      }
-      var room = WB_MAX_IMAGES - cpImages.length
-      if (room <= 0) {
-        cpMsg('最多 ' + WB_MAX_IMAGES + ' 张图')
-        return
-      }
-      if (imgs.length > room) cpMsg('最多 ' + WB_MAX_IMAGES + ' 张图，多出的已忽略')
-      var label = cpAdd ? cpAdd.textContent : ''
-      if (cpAdd) cpAdd.disabled = true
-      var chain = Promise.resolve()
-      imgs.slice(0, room).forEach(function (f) {
-        chain = chain.then(function () {
-          cpUploading++
-          if (cpAdd) cpAdd.textContent = ('上传中 ') + f.name.slice(0, 12) + '…'
-          return uploadCompressed(f)
-            .then(function (url) {
-              cpImages.push(url)
-              cpRender()
-            })
-            .finally(function () {
-              cpUploading--
-            })
-        })
-      })
-      chain
-        .catch(function (err) {
-          cpMsg((err && err.message) || '上传失败')
-        })
-        .finally(function () {
-          if (cpAdd) {
-            cpAdd.disabled = false
-            cpAdd.textContent = label
-          }
-          cpRender()
-        })
-    }
-
-    if (cpAdd) {
-      cpAdd.addEventListener('click', function () {
-        // 图片与视频共用一个入口：多选时视频只取第一个（一条微博最多 1 个视频），其余按图片走。
-        // accept 里写 video/*（不是枚举 mp4/webm）——iOS 图库按 accept 过滤，列窄了 iPhone 拍的 .mov 一个都不显示
-        pickFiles({ accept: 'image/jpeg,image/png,image/webp,image/gif,' + VIDEO_ACCEPT, multiple: true }, function (files) {
-          cpAddFiles(files)
-        })
-      })
-    }
-
-    if (cpVideoBox) {
-      cpVideoBox.addEventListener('click', function (e) {
-        var del = e.target && e.target.closest ? e.target.closest('[data-video-del]') : null
-        if (!del) return
-        cpVideo = null
-        cpVideoMeta = ''
-        cpRenderVideo()
-        cpMsg('已移除视频')
-      })
-    }
 
     wxqAttachButton(composerForm.querySelector('.wb-composer-foot'), cpText)
 
-    // 粘贴图片：光标在发布框内 ⌘/Ctrl+V 即上传（纯文本粘贴不受影响）
-    composerForm.addEventListener('paste', function (e) {
-      var files = Array.prototype.slice.call((e.clipboardData && e.clipboardData.files) || [])
-      if (!files.length) return
-      e.preventDefault()
-      cpAddFiles(files)
-    })
-    // 拖拽上传：整个页面都是投放区（原先只认发布框那一小块，拖偏一点浏览器会直接打开视频、把写了一半的草稿顶掉）
-    // 拖文本仍是浏览器默认行为——只拦截带 Files 的拖拽
-    // 整页投放遮罩：CSS 默认 display:none，只有拖入带 Files 的内容（dragenter / dragover）才加 is-on 显示。
-    // 不要改成创建时就可见再靠属性藏——2026-12-30 线上事故：漏设初始隐藏后一进微博页就一直盖着「松开即可上传」
-    var cpDropMask = document.createElement('div')
-    cpDropMask.className = 'wb-drop-mask'
-    cpDropMask.setAttribute('aria-hidden', 'true')
-    cpDropMask.innerHTML =
-      '<div class="wb-drop-card"><div class="wb-drop-title">松开即可上传</div>' +
-      '<div class="wb-drop-sub">视频 / 图片会添加到上方微博发布框</div></div>'
-    document.body.appendChild(cpDropMask)
-    var cpDropDepth = 0
-    // 不用展开语法 / Array.prototype.includes 读 dataTransfer.types：Safari 的 DOMStringList 不保证可迭代
-    function cpHasDraggedFiles(e) {
-      var types = e.dataTransfer && e.dataTransfer.types
-      if (!types) return false
-      for (var i = 0; i < types.length; i++) if (types[i] === 'Files') return true
-      return false
-    }
-    function cpDropFiles(e) {
-      var list = e.dataTransfer && e.dataTransfer.files
-      var out = []
-      if (list) for (var i = 0; i < list.length; i++) out.push(list[i])
-      return out
-    }
-    function cpResetDropUi() {
-      cpDropDepth = 0
-      cpDropMask.classList.remove('is-on')
-      composerForm.classList.remove('is-dragover')
-    }
-    // 拖出浏览器窗口时 relatedTarget 为空（部分浏览器坐标为 0,0）：直接整体收起，免得 depth 归不了零把遮罩钉在页面上
-    function cpLeftWindow(e) {
-      return !e.relatedTarget || (e.clientX <= 0 && e.clientY <= 0)
-    }
-    document.addEventListener('dragenter', function (e) {
-      if (!cpHasDraggedFiles(e)) return
-      e.preventDefault()
-      cpDropDepth++
-      cpDropMask.classList.add('is-on')
-      composerForm.classList.add('is-dragover')
-    })
-    document.addEventListener('dragover', function (e) {
-      if (!cpHasDraggedFiles(e)) return
-      e.preventDefault()
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
-      cpDropMask.classList.add('is-on')
-      composerForm.classList.add('is-dragover')
-    })
-    document.addEventListener('dragleave', function (e) {
-      if (cpDropDepth <= 0) return
-      if (cpLeftWindow(e)) return cpResetDropUi()
-      cpDropDepth--
-      if (cpDropDepth === 0) {
-        cpDropMask.classList.remove('is-on')
-        composerForm.classList.remove('is-dragover')
-      }
-    })
-    // 拖拽被 Esc 取消 / 窗口失焦：兜底收起，不让遮罩残留
-    window.addEventListener('blur', cpResetDropUi)
-    document.addEventListener('drop', function (e) {
-      var files = cpDropFiles(e)
-      if (!files.length) return cpResetDropUi()
-      e.preventDefault()
-      cpResetDropUi()
-      if (composerForm.scrollIntoView) composerForm.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      cpAddFiles(files)
-    })
-
     function cpPublish(status) {
-      if (cpUploading > 0) return cpMsg('还有图片/视频在上传中，等一下再发')
-      var content = cpText ? cpText.value.trim() : ''
+      if (composer.isUploading()) return composer.msg('还有图片/视频在上传中，等一下再发')
+      var content = composer.getText().trim()
       var quoteId = cpQuoteNow()
+      var images = composer.getImages()
+      var video = composer.getVideo()
       // 只引用不写字也是合法微博（纯转发）：引用本身算「有东西」
-      if (!content && !cpImages.length && !cpVideo && !quoteId) {
-        cpMsg('写点什么，或者配张图 / 加段视频吧')
+      if (!content && !images.length && !video && !quoteId) {
+        composer.msg('写点什么，或者配张图 / 加段视频吧')
         return
       }
       cpButtons.forEach(function (b) { b.disabled = true })
-      postJSON('/api/admin/weibo', { content: content, images: cpImages, video: cpVideo, status: status, quoteId: quoteId })
+      postJSON('/api/admin/weibo', { content: content, images: images, video: video, status: status, quoteId: quoteId })
         .then(function () {
           if (status === 'published') {
             reloadFresh()
             return
           }
-          if (cpText) cpText.value = ''
-          cpImages = []
-          cpVideo = null
-          cpVideoMeta = ''
+          composer.reset()
           cpSetQuote(0, '', '')
-          cpRender()
-          cpRenderVideo()
-          cpMsg('草稿已保存，到后台「微博」页可继续编辑')
+          composer.msg('草稿已保存，到后台「微博」页可继续编辑')
         })
         .catch(function (err) {
-          cpMsg((err && err.message) || ('发布失败，请重试'))
+          composer.msg((err && err.message) || '发布失败，请重试')
         })
         .finally(function () {
           cpButtons.forEach(function (b) { b.disabled = false })
-          // 视频按钮的禁用态由「是否已有视频」决定，统一交回 cpRenderVideo 还原
-          cpRenderVideo()
+          composer.render()
         })
     }
     var cpPub = composerForm.querySelector('.wb-composer-publish')
     var cpDraft = composerForm.querySelector('.wb-composer-draft')
     if (cpPub) cpPub.addEventListener('click', function () { cpPublish('published') })
     if (cpDraft) cpDraft.addEventListener('click', function () { cpPublish('draft') })
-    cpRender()
-    cpRenderVideo()
   }
 
   /* ---------------- 微博卡管理（管理员登录时卡片上的 编辑 / 置顶 / 删除） ----------------
@@ -1605,8 +1367,6 @@
    * 写操作直接复用后台 /api/admin/weibo* 端点（session 鉴权），访客无按钮也无入口。
    */
   ;(function () {
-    var WB_MAX_IMAGES = 9
-    var WB_MAX_CHARS = 5000
     // 与后端 weiboTextHtml（src/render.ts）/ utils.ts WEIBO_TOPIC_RE 三处同口径：URL 与 #话题
     // 单次扫描二选一（先转链接再扫话题会把 href 里的 #fragment 误判成话题），URL 不吞 CJK 与
     // 全角标点；话题名汉字后可跟、ASCII 字母数字防误判（C#）、句读（，。！？等）即停。
@@ -1780,170 +1540,21 @@
       wxqAttachButton(form.querySelector('.wb-composer-foot'), form.querySelector('textarea'))
       var ta = form.querySelector('textarea')
       var tiles = form.querySelector('.wb-composer-tiles')
-      // 收紧选择器：表情按钮（wxqAttachButton 插的，带 data-wxq-btn）也带 .wb-composer-add 类，
-      // 裸 querySelector 会取到它——「加图」标签会被刷到表情按钮上、点它还会弹出选图器（HEAD 上就有的老 bug）
-      var addBtn = form.querySelector('.wb-composer-add:not([data-wxq-btn])')
-      var countEl = form.querySelector('.wb-composer-count')
-      var tipEl = form.querySelector('.wb-composer-tip')
       var saveBtn = form.querySelector('[data-wb-edit-save]')
       var cancelBtn = form.querySelector('[data-wb-edit-cancel]')
-      var videoBox = form.querySelector('.wb-composer-video')
-      var images = []
-      var video = null // 单视频（B19）：{ url, poster, w, h } | null
-      var videoMeta = ''
-      var uploading = 0 // 与顶部发布框同口径：保存前必须等在途上传归零
-      var tipTimer = null
-
-      function tip(msg) {
-        if (!tipEl) return
-        tipEl.textContent = msg || ''
-        if (tipTimer) clearTimeout(tipTimer)
-        if (msg) tipTimer = setTimeout(function () { tipEl.textContent = '' }, 4000)
-      }
-      function renderTiles() {
-        tiles.hidden = !images.length
-        tiles.innerHTML = tileHtml(images)
-        addBtn.textContent = '加图（' + images.length + '/' + WB_MAX_IMAGES + '）'
-        countEl.textContent = ta.value.length + ' / ' + WB_MAX_CHARS
-      }
-
-      /** 视频预览（最多一个）：媒体入口统一走「加图」按钮（与顶部发布器同口径） */
-      function renderVideo() {
-        videoBox.hidden = !video
-        videoBox.innerHTML = video ? videoTileHtml(video, videoMeta) : ''
-      }
-
-      /** 加视频：类型 / 体积前置校验 + 进度 + 封面帧（best-effort）；与顶部发布器同一套流程 */
-      function addVideoFile(file) {
-        if (video) return tip('一条微博只能带一个视频，先移除当前视频')
-        if (!isVideoFile(file)) return tip('只支持 MP4 / WebM 视频')
-        if (file.size > VIDEO_MAX_BYTES)
-          return tip(('视频不能超过 25MB，当前 ') + fmtSize(file.size))
-        var label = addBtn.textContent
-        uploading++
-        addBtn.disabled = true
-        addBtn.textContent = ('上传视频 ') + '0%'
-        readVideoMeta(file, function (m) {
-          if (!m) return
-          videoMeta = fmtSize(file.size) + (fmtDuration(m.duration) ? ' · ' + fmtDuration(m.duration) : '')
-          if (video && !video.w) {
-            video.w = m.w
-            video.h = m.h
-          }
-          renderVideo()
-          tip(('已加视频 · ') + videoMeta)
-        })
-        uploadVideo(file, function (pct) {
-          addBtn.textContent = ('上传视频 ') + pct + '%'
-        })
-          .then(function (up) {
-            video = { url: up.url, poster: '', w: 0, h: 0 }
-            if (!videoMeta) videoMeta = fmtSize(file.size)
-            renderVideo()
-            if (up.hevc) tip('HEVC 高效格式：Chrome / 安卓大部分浏览器放不出来（iPhone / Mac 可以，要全平台可播就导出 H.264 的 MP4）')
-            grabVideoPoster(file, function (shot) {
-              if (!shot || !video || video.url !== up.url) return
-              uploadImage(new File([shot.blob], 'poster.jpg', { type: 'image/jpeg' }))
-                .then(function (poster) {
-                  if (!video || video.url !== up.url) return
-                  video.poster = poster
-                  if (!video.w) {
-                    video.w = shot.w
-                    video.h = shot.h
-                  }
-                  renderVideo()
-                })
-                .catch(function () {
-                  /* 封面帧失败不算错误：卡片退化成无封面，视频照常可播 */
-                })
-            })
-          })
-          .catch(function (err) {
-            tip((err && err.message) || '上传失败')
-          })
-          .finally(function () {
-            uploading--
-            addBtn.textContent = label
-            renderVideo()
-          })
-      }
-
-      ta.addEventListener('input', renderTiles)
-      tiles.addEventListener('click', function (e) {
-        var del = e.target && e.target.closest ? e.target.closest('.wb-composer-tile-del') : null
-        if (!del) return
-        images.splice(Number(del.getAttribute('data-i')), 1)
-        renderTiles()
-      })
-      videoBox.addEventListener('click', function (e) {
-        var del = e.target && e.target.closest ? e.target.closest('[data-video-del]') : null
-        if (!del) return
-        video = null
-        videoMeta = ''
-        renderVideo()
-        tip('已移除视频')
-      })
-
-      function addFiles(fileList) {
-        var all = [].slice.call(fileList || [])
-        // 拖拽 / 粘贴不看 accept：视频走视频通道（一条微博一个视频），其余按图片处理
-        var vids = all.filter(isVideoFile)
-        if (vids.length) addVideoFile(vids[0])
-        var imgs = all.filter(function (f) { return /^image\//.test(f.type) })
-        if (!imgs.length) return
-        var room = WB_MAX_IMAGES - images.length
-        if (room <= 0) return tip('最多 ' + WB_MAX_IMAGES + ' 张图')
-        var label = addBtn.textContent
-        addBtn.disabled = true
-        var chain = Promise.resolve()
-        imgs.slice(0, room).forEach(function (f) {
-          chain = chain.then(function () {
-            uploading++
-            addBtn.textContent = ('上传中 ') + f.name.slice(0, 12) + '…'
-            return uploadCompressed(f)
-              .then(function (url) {
-                images.push(url)
-                renderTiles()
-              })
-              .finally(function () {
-                uploading--
-              })
-          })
-        })
-        chain
-          .catch(function (err) { tip((err && err.message) || '上传失败') })
-          .finally(function () {
-            addBtn.disabled = false
-            addBtn.textContent = label
-            renderTiles()
-          })
-      }
-      addBtn.addEventListener('click', function () {
-        // 图片与视频共用一个入口（与顶部发布器同口径）；addFiles 内部把视频分流到视频通道
-        pickFiles({ accept: 'image/jpeg,image/png,image/webp,image/gif,' + VIDEO_ACCEPT, multiple: true }, function (files) {
-          addFiles(files)
-        })
-      })
-      // 粘贴 / 拖拽加图，与顶部发布框同款
-      form.addEventListener('paste', function (e) {
-        var files = [].slice.call((e.clipboardData && e.clipboardData.files) || [])
-        if (!files.length) return
-        e.preventDefault()
-        addFiles(files)
-      })
-      form.addEventListener('dragover', function (e) {
-        var types = e.dataTransfer && e.dataTransfer.types
-        if (!types || !Array.prototype.includes.call(types, 'Files')) return
-        e.preventDefault()
-      })
-      form.addEventListener('drop', function (e) {
-        var files = [].slice.call((e.dataTransfer && e.dataTransfer.files) || [])
-        if (!files.length) return
-        e.preventDefault()
-        addFiles(files)
+      // 与顶部发布框共用编辑器内核：配图 / 视频上传、进度、计数、整页拖拽与粘贴全在这一个实例里
+      var editor = mountWeiboEditor(form, {
+        textarea: ta,
+        tiles: tiles,
+        addBtn: form.querySelector('.wb-composer-add:not([data-wxq-btn])'),
+        countEl: form.querySelector('.wb-composer-count'),
+        tipEl: form.querySelector('.wb-composer-tip'),
+        videoBox: form.querySelector('.wb-composer-video'),
+        dropHint: '视频 / 图片会添加到这条微博',
       })
 
       function leaveEdit() {
+        editor.dispose()
         form.remove()
         if (textEl) textEl.style.display = ''
         if (imgsEl) imgsEl.style.display = ''
@@ -1953,9 +1564,11 @@
       cancelBtn.addEventListener('click', leaveEdit)
 
       saveBtn.addEventListener('click', function () {
-        if (uploading > 0) return tip('还有图片/视频在上传中，等一下再保存')
-        var content = ta.value.trim()
-        if (!content && !images.length && !video) return tip('写点什么，或者配张图 / 加段视频吧')
+        if (editor.isUploading()) return editor.msg('还有图片/视频在上传中，等一下再保存')
+        var content = editor.getText().trim()
+        var images = editor.getImages()
+        var video = editor.getVideo()
+        if (!content && !images.length && !video) return editor.msg('写点什么，或者配张图 / 加段视频吧')
         saveBtn.textContent = '保存中…'
         saveBtn.disabled = true
         cancelBtn.disabled = true
@@ -2017,7 +1630,7 @@
             })
           })
           .catch(function (err) {
-            tip((err && err.message) || '保存失败，请重试')
+            editor.msg((err && err.message) || '保存失败，请重试')
             saveBtn.textContent = '保存'
             saveBtn.disabled = false
             cancelBtn.disabled = false
@@ -2028,17 +1641,12 @@
       // 原稿加载完成前禁用保存：PUT 是全量更新，加载失败时保存会用空正文/空配图覆盖原稿
       saveBtn.disabled = true
       ta.disabled = true
-      renderTiles()
       getJSON('/api/admin/weibo/' + encodeURIComponent(id))
         .then(function (d) {
-          ta.value = (d.weibo && d.weibo.content) || ''
-          images = ((d.weibo && d.weibo.imageList) || []).slice(0, WB_MAX_IMAGES)
-          video = (d.weibo && d.weibo.videoView) || null
-          videoMeta = ''
+          editor.setText((d.weibo && d.weibo.content) || '')
+          editor.setMedia((d.weibo && d.weibo.imageList) || [], (d.weibo && d.weibo.videoView) || null)
           ta.disabled = false
           saveBtn.disabled = false
-          renderTiles()
-          renderVideo()
           // 引用在就地编辑里是只读的：PUT 不带 quoteId = 服务端保留原值（src/api.ts readQuoteIdField），
           // 这里只把「还引用着一条」说出来，免得以为编辑一下就丢了。要换/取消引用去后台
           var qv = d.weibo && d.weibo.quoteView
@@ -2055,7 +1663,7 @@
         })
         .catch(function (err) {
           ta.disabled = false
-          tip((err && err.message) || '加载失败，请取消后重新进编辑')
+          editor.msg((err && err.message) || '加载失败，请取消后重新进编辑')
         })
     }
 
@@ -2825,20 +2433,6 @@
         btn.textContent = '复制代码'
       }, 1400)
     }
-    function legacyCopy(text) {
-      var ta = document.createElement('textarea')
-      ta.value = text
-      ta.style.cssText = 'position:fixed;left:-9999px;top:0;'
-      document.body.appendChild(ta)
-      ta.focus()
-      ta.select()
-      var ok = false
-      try {
-        ok = document.execCommand('copy')
-      } catch (e) {}
-      document.body.removeChild(ta)
-      return ok
-    }
     var pres = document.querySelectorAll('.rich pre')
     for (var i = 0; i < pres.length; i++) {
       ;(function (pre) {
@@ -2864,13 +2458,7 @@
           var fail = function () {
             flash(btn, '复制失败')
           }
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(done, function () {
-              ;(legacyCopy(text) ? done : fail)()
-            })
-          } else {
-            ;(legacyCopy(text) ? done : fail)()
-          }
+          xwCopyText(text, done, fail)
         })
         wrap.appendChild(btn)
       })(pres[i])
@@ -2885,22 +2473,6 @@
     if (!rich) return
     var heads = rich.querySelectorAll('h2[id], h3[id]')
     var pinned = null
-    function copyUrl(url, ok) {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(url).then(ok, function () {})
-      } else {
-        var ta = document.createElement('textarea')
-        ta.value = url
-        ta.style.cssText = 'position:fixed;left:-9999px;top:0;'
-        document.body.appendChild(ta)
-        ta.select()
-        try {
-          document.execCommand('copy')
-          ok()
-        } catch (e) {}
-        document.body.removeChild(ta)
-      }
-    }
     for (var i = 0; i < heads.length; i++) {
       ;(function (h) {
         h.addEventListener('mouseenter', function () {
@@ -2914,7 +2486,7 @@
           a.style.cssText = 'margin-left:8px;font-weight:400;text-decoration:none;opacity:0.55;color:inherit;'
           a.addEventListener('click', function (e) {
             e.preventDefault()
-            copyUrl(location.href.split('#')[0] + '#' + h.id, function () {
+            xwCopyText(location.href.split('#')[0] + '#' + h.id, function () {
               a.textContent = '✓'
               pinned = a
               setTimeout(function () {

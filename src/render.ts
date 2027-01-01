@@ -124,6 +124,7 @@ ${seoHeadHtml(o.settings)}
 <body${o.preview ? ' data-preview="1"' : ''}>
 
 ${o.body}
+<script src="${assetUrl('/media.js')}" defer></script>
 <script src="${assetUrl('/site.js')}" defer></script>
 ${renderFooterHtml(o.settings)}
 </body>
@@ -1717,11 +1718,6 @@ export function homeListBase(o: ListPageContext): string {
       ? '/search?'
       : '/?'
   return head + (qs ? qs + '&' : '')
-}
-
-/** 浏览量缩写：超过 1 万记作「1.2w」（万） */
-export function fmtViews(n: number): string {
-  return n >= 10000 ? (n / 10000).toFixed(1).replace(/\.0$/, '') + 'w' : String(n)
 }
 
 export { esc, fmtDate, fmtDateCN }

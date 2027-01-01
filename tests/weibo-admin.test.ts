@@ -177,12 +177,14 @@ test('site.js wbVideoHtmlJs 镜像：与服务端 weiboVideoHtml 逐字节一致
   for (const s of samples) assert.equal(client.wbVideoHtmlJs(s), weiboVideoHtml(s, false), '双端输出必须一致：' + s.url)
 })
 
-test('25MB 口径两处同源：site.js / 后台 app.js 的 VIDEO_MAX_BYTES 等于 store.ts MAX_UPLOAD_BYTES', () => {
+test('25MB 口径同源：共享 media.js 的 VIDEO_MAX_BYTES 等于 store.ts MAX_UPLOAD_BYTES（前后台只此一份）', () => {
+  const src = readFileSync(new URL('../public/media.js', import.meta.url), 'utf8')
+  const m = src.match(/VIDEO_MAX_BYTES = (\d+) \* 1024 \* 1024/)
+  assert.ok(m, 'media.js 未声明 VIDEO_MAX_BYTES')
+  assert.equal(Number(m[1]) * 1024 * 1024, MAX_UPLOAD_BYTES, 'media.js 的体积上限与服务端漂移了')
   for (const file of ['../public/site.js', '../public/admin/app.js']) {
-    const src = readFileSync(new URL(file, import.meta.url), 'utf8')
-    const m = src.match(/VIDEO_MAX_BYTES = (\d+) \* 1024 \* 1024/)
-    assert.ok(m, file + ' 未声明 VIDEO_MAX_BYTES')
-    assert.equal(Number(m[1]) * 1024 * 1024, MAX_UPLOAD_BYTES, file + ' 的体积上限与服务端漂移了')
+    const other = readFileSync(new URL(file, import.meta.url), 'utf8')
+    assert.ok(!/VIDEO_MAX_BYTES = \d+/.test(other), file + ' 不应再自分一份 VIDEO_MAX_BYTES（应取 XWMedia）')
   }
 })
 
@@ -190,10 +192,10 @@ test('25MB 口径两处同源：site.js / 后台 app.js 的 VIDEO_MAX_BYTES 等�
 // accept 只列 mp4/webm 时，iOS 的「照片图库」会把 iPhone 拍的 .mov 视频整批筛掉（一个都不显示）；
 // 选进来之后还要把 ftyp 里的 'qt  ' 品牌改写成 mp4，浏览器与上传端点才认。
 
-test('site.js patchFtypBrand：iPhone 的 qt 品牌就地改写成 isom，其它文件一律不动', () => {
-  const src = readFileSync(new URL('../public/site.js', import.meta.url), 'utf8')
+test('media.js patchFtypBrand：iPhone 的 qt 品牌就地改写成 isom，其它文件一律不动', () => {
+  const src = readFileSync(new URL('../public/media.js', import.meta.url), 'utf8')
   const seg = src.slice(src.indexOf('/** ISO-BMFF 容器归一化'), src.indexOf('/** 粗略探测有没有 HEVC'))
-  assert.ok(seg.includes('function patchFtypBrand'), 'site.js 切片失败：patchFtypBrand 不在预期位置')
+  assert.ok(seg.includes('function patchFtypBrand'), 'media.js 切片失败：patchFtypBrand 不在预期位置')
   const patch = new Function(seg + '\n;return patchFtypBrand')() as (head: Uint8Array) => boolean
 
   // iPhone 录制：box size 24、主品牌 'qt  '、兼容品牌列表里还有一个 'qt  '，后面跟着 mdat 长度
@@ -215,22 +217,30 @@ test('site.js patchFtypBrand：iPhone 的 qt 品牌就地改写成 isom，其它
   assert.equal(patch(new Uint8Array([0, 0, 0, 16, 0x66])), false)
 })
 
-test('site.js detectHevc：认出 hvc1 / hev1，纯 H.264 不误报', async () => {
-  const src = readFileSync(new URL('../public/site.js', import.meta.url), 'utf8')
+test('media.js detectHevc：认出 hvc1 / hev1，纯 H.264 不误报', async () => {
+  const src = readFileSync(new URL('../public/media.js', import.meta.url), 'utf8')
   const seg = src.slice(src.indexOf('/** 粗略探测有没有 HEVC'), src.indexOf('/** 上传前的视频整理'))
-  assert.ok(seg.includes('function detectHevc'), 'site.js 切片失败：detectHevc 不在预期位置')
+  assert.ok(seg.includes('function detectHevc'), 'media.js 切片失败：detectHevc 不在预期位置')
   const detect = new Function(seg + '\n;return detectHevc')() as (f: File) => Promise<boolean>
 
   assert.equal(await detect(new File([new Uint8Array([0, 0, 0, 8, 0x68, 0x76, 0x63, 0x31, 0, 0, 0, 8])], 'a.mov')), true)
   assert.equal(await detect(new File([new Uint8Array([0, 0, 0, 8, 0x61, 0x76, 0x63, 0x31, 0, 0, 0, 8])], 'b.mov')), false)
 })
 
-test('两个客户端的选择器都写 video/*，且都带 ftyp 归一化（accept 列窄了 iOS 图库就看不出视频）', () => {
-  for (const file of ['../public/site.js', '../public/admin/app.js']) {
+test('前后台共用一份媒体工具：video/* 选择器与 ftyp 归一化只在 media.js 实现（副本已清除）', () => {
+  const media = readFileSync(new URL('../public/media.js', import.meta.url), 'utf8')
+  assert.match(media, /VIDEO_ACCEPT = 'video\/\*'/, 'media.js 的 VIDEO_ACCEPT 必须是 video/*')
+  assert.ok(media.includes('function patchFtypBrand'), 'media.js 缺少 ftyp 容器归一化')
+  for (const file of ['../public/site.js', '../public/admin/app.js', '../public/admin/editor.js']) {
     const src = readFileSync(new URL(file, import.meta.url), 'utf8')
-    assert.match(src, /VIDEO_ACCEPT = 'video\/\*'/, file + ' 的 VIDEO_ACCEPT 必须是 video/*')
-    assert.ok(src.includes('function patchFtypBrand'), file + ' 缺少 ftyp 容器归一化')
+    assert.ok(!src.includes('function patchFtypBrand'), file + ' 不应再自带 patchFtypBrand 副本')
+    assert.ok(!/VIDEO_ACCEPT = 'video/.test(src), file + ' 不应再自带 VIDEO_ACCEPT 副本')
   }
+  // 前后台都从共享模块取用
+  const site = readFileSync(new URL('../public/site.js', import.meta.url), 'utf8')
+  const app = readFileSync(new URL('../public/admin/app.js', import.meta.url), 'utf8')
+  assert.ok(site.includes('window.XWMedia'), 'site.js 应使用共享 XWMedia')
+  assert.ok(app.includes("import '../media.js'") && app.includes('window.XWMedia'), 'app.js 应引入共享 media.js')
 })
 
 // 回归（2026-10-13 站长实测）：B19 落地时三处入口只接了两处——前台 /weibo 的发布框
@@ -261,10 +271,10 @@ test('微博拖拽上传：前后台都整页接管 Files 拖拽并显示投放�
     assert.ok(src.includes("document.addEventListener('drop'"), file + ' 应整页监听 drop')
     assert.ok(src.includes('wb-drop-mask'), file + ' 缺少整页拖拽投放遮罩')
     assert.ok(!/\[\.\.\.\(e\.dataTransfer/.test(src), file + ' 不要展开 dataTransfer.types / files（Safari 兼容）')
+    assert.ok(src.includes('hasDraggedFiles'), file + ' 缺少 Files 类型判定（不依赖展开语法）')
   }
   const site = readFileSync(new URL('../public/site.js', import.meta.url), 'utf8')
-  const app = readFileSync(new URL('../public/admin/app.js', import.meta.url), 'utf8')
-  assert.ok(site.includes('cpHasDraggedFiles') && app.includes('hasDraggedFiles'), '缺少 Files 类型判定（不依赖展开语法）')
+  assert.ok(site.includes('function mountDropZone') && site.includes('dropZones'), 'site.js 的发布框与卡片编辑应共用同一套整页投放')
 })
 
 // 回归（2026-12-30 线上）：前台遮罩创建时漏了初始隐藏，CSS 又是 display:flex，结果一进微博页就整页盖着「松开即可上传」。
@@ -279,22 +289,25 @@ test('微博拖拽遮罩：默认隐藏，只有拖入 Files 才显示，拖出�
     assert.ok(/display:\s*none/.test(m![1]), file + ' .wb-drop-mask 默认必须 display:none')
     assert.ok(/\.wb-drop-mask\.is-on\s*\{[^}]*display:\s*flex/.test(css), file + ' 缺少 .wb-drop-mask.is-on 的显示态')
   }
-  assert.ok(!/cpDropMask\.hidden\s*=/.test(site), '前台遮罩不要用 hidden 属性控制显隐（默认必须靠 CSS 隐藏）')
+  assert.ok(!/mask\.hidden\s*=/.test(site), '前台遮罩不要用 hidden 属性控制显隐（默认必须靠 CSS 隐藏）')
   assert.ok(!/dropMask\.hidden\s*=/.test(app), '后台遮罩不要用 hidden 属性控制显隐')
-  const gateAt = site.indexOf('function cpHasDraggedFiles')
-  const showAt = site.indexOf("cpDropMask.classList.add('is-on')")
+  const gateAt = site.indexOf('function hasDraggedFiles')
+  const showAt = site.indexOf("mask.classList.add('is-on')")
   assert.ok(gateAt > 0 && showAt > gateAt, '遮罩显示必须位于 Files 判定之后')
-  assert.ok(site.includes("cpDropMask.classList.remove('is-on')"), '缺少前台遮罩收起逻辑')
-  assert.ok(site.includes('function cpLeftWindow') && site.includes("window.addEventListener('blur', cpResetDropUi)"), '前台缺少拖出窗口 / 失焦时的遮罩兜底收起')
+  assert.ok(site.includes("mask.classList.remove('is-on')") && site.includes('function resetDropUi'), '缺少前台遮罩收起逻辑')
+  assert.ok(site.includes('function dropLeftWindow') && site.includes("window.addEventListener('blur', resetDropUi)"), '前台缺少拖出窗口 / 失焦时的遮罩兜底收起')
   assert.ok(app.includes('e.relatedTarget') && app.includes("window.addEventListener('blur', onBlur)"), '后台缺少拖出窗口 / 失焦时的遮罩兜底收起')
+  // 2026-12-30 提交说明提到 Esc 取消但两端都没监听 keydown，这里补上并钉死
+  assert.ok(site.includes("e.key === 'Escape'") && site.includes("addEventListener('keydown'"), '前台缺少 Esc 收起遮罩')
+  assert.ok(app.includes("e.key === 'Escape'") && app.includes("addEventListener('keydown', onKey)"), '后台缺少 Esc 收起遮罩')
 })
 
 // 回归（2026-10-13 站长上传失败）：prepareVideo 曾把「品牌无需改写」当成「不认识的格式」——
 // macOS 常把 .mp4 报成 video/quicktime（内容品牌是 isom），于是被直接拒掉。现在只认文件头。
-test('site.js prepareVideo：只认文件头——声明成 quicktime 的 isom 文件不再被误拒', async () => {
-  const src = readFileSync(new URL('../public/site.js', import.meta.url), 'utf8')
+test('media.js prepareVideo：只认文件头——声明成 quicktime 的 isom 文件不再被误拒', async () => {
+  const src = readFileSync(new URL('../public/media.js', import.meta.url), 'utf8')
   const seg = src.slice(src.indexOf('/** ISO-BMFF 容器归一化'), src.indexOf('/** 上传视频（带百分比回调）'))
-  assert.ok(seg.includes('function prepareVideo') && seg.includes('function patchFtypBrand'), 'site.js 切片失败：视频工具段不在预期位置')
+  assert.ok(seg.includes('function prepareVideo') && seg.includes('function patchFtypBrand'), 'media.js 切片失败：视频工具段不在预期位置')
   const api = new Function('T', 'File', seg + '\n;return { prepareVideo }')((zh: string) => zh, File) as {
     prepareVideo: (f: File) => Promise<{ file?: File; hevc?: boolean; error?: boolean }>
   }
