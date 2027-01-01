@@ -67,6 +67,22 @@ test('site.js：按需加载的 share-card.js 复用同一版本，不留裸路�
   assert.ok(!src.includes("import('/share-card.js')"), '仍有裸路径会拿到浏览器缓存里的旧分享卡片')
 })
 
+// 回归（2027-01-01 手机端反馈「微博无法上传图片」）：site.js 重构后把媒体工具拆到 media.js，
+// 只靠 HTML 里排在它前面的 <script src="/media.js"> 注入 globalThis.XWMedia。老 HTML 缓存
+// （或 media.js 那次请求失败）下 site.js 照常启动、点赞评论都正常，但 pickFiles 是 undefined，
+// 点「加图」直接抛错连上传请求都不发。site.js 现在自己保证 XWMedia 就绪，并保留原图直传兜底。
+test('site.js：media.js 缺失时动态补加载并保留选图/压缩兜底（旧 HTML 缓存兼容）', () => {
+  const src = readFileSync(new URL('../public/site.js', import.meta.url), 'utf8')
+  assert.ok(src.includes('if (!window.XWMedia)'), '缺少 media.js 缺失判定')
+  assert.ok(src.includes("mediaScript.src = '/media.js'"), '缺少动态补加载 media.js')
+  assert.ok(src.includes('function bootSite()'), '动态加载结束（成功/失败）都要继续启动')
+  assert.ok(src.includes('XWMedia.pickFiles = function'), '缺少 pickFiles 最小兜底')
+  assert.ok(src.includes('XWMedia.compressImage = function'), '缺少 compressImage 原图直传兜底')
+  assert.ok(src.includes('XWMedia.isVideoFile = function'), '缺少 isVideoFile 兜底（addFiles 会先调用它）')
+  // 前台脚本保持 ES5：老手机浏览器不认可选链，解析期 SyntaxError 会让整份 site.js 瘫痪
+  assert.ok(!/\?\./.test(src), 'site.js 不要使用可选链（?.）')
+})
+
 test('server.ts：只对「当前」版本给一年 immutable，且版本在启动时算', () => {
   const src = readFileSync(new URL('../docker-poc/server.ts', import.meta.url), 'utf8')
   assert.ok(src.includes('computeAssetVersion'))

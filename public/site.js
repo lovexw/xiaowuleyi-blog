@@ -3,8 +3,59 @@
   'use strict'
 
   /* 媒体工具统一在 /media.js（globalThis.XWMedia）：本文件与后台 admin 共用同一份实现。
-   * 脚本由 render.ts 排在 site.js 之前（同为 defer，按顺序执行），这里只取别名，调用点不变。 */
+   * 脚本由 render.ts 排在 site.js 之前（同为 defer，按顺序执行），这里只取别名，调用点不变。
+   *
+   * 兜底（2027-01-01 手机端事故）：旧 HTML 缓存（换版本前的页面没有 media.js <script>）或
+   * media.js 那次请求失败时，site.js 会在 XWMedia 为空的情况下执行——其余交互照常，但
+   * 点「加图」时 pickFiles 是 undefined 直接抛错，表现为选了图没反应、连上传请求都不发。
+   * 所以这里先确保 XWMedia 就绪：缺失就动态补加载 /media.js 再启动；万一仍缺，
+   * 启动时给 pickFiles / compressImage 装上「原图直传」的最小兜底，至少保证能选图上传。 */
+  if (!window.XWMedia) {
+    var mediaScript = document.createElement('script')
+    mediaScript.src = '/media.js'
+    var mediaTried = false
+    function bootSite() {
+      if (mediaTried) return
+      mediaTried = true
+      start()
+    }
+    mediaScript.onload = bootSite
+    mediaScript.onerror = bootSite
+    document.head.appendChild(mediaScript)
+    return
+  }
+  start()
+
+  function start() {
+  /* 媒体工具统一在 /media.js（globalThis.XWMedia）：本文件与后台 admin 共用同一份实现。 */
   var XWMedia = window.XWMedia || {}
+  if (typeof XWMedia.pickFiles !== 'function') {
+    XWMedia.pickFiles = function (accept, multiple, onFiles) {
+      var input = document.createElement('input')
+      input.type = 'file'
+      if (accept) input.accept = accept
+      if (multiple) input.multiple = true
+      input.hidden = true
+      input.addEventListener('cancel', function () { input.remove() })
+      input.addEventListener('change', function () {
+        var files = input.files
+        input.remove()
+        onFiles(files)
+      })
+      document.body.appendChild(input)
+      input.click()
+    }
+  }
+  if (typeof XWMedia.compressImage !== 'function') {
+    XWMedia.compressImage = function (file) { return Promise.resolve(file) }
+  }
+  if (typeof XWMedia.isVideoFile !== 'function') {
+    XWMedia.isVideoFile = function (f) {
+      return !!f && (/^video\//i.test(f.type || '') || (!f.type && /\.(mp4|webm|mov)$/i.test(f.name || '')))
+    }
+  }
+  if (!XWMedia['VIDEO_MAX_BYTES']) XWMedia['VIDEO_MAX_BYTES'] = 26214400
+  if (!XWMedia['VIDEO_ACCEPT']) XWMedia['VIDEO_ACCEPT'] = 'video/*'
   var compressImage = XWMedia.compressImage
   var pickFiles = XWMedia.pickFiles
   var isVideoFile = XWMedia.isVideoFile
@@ -1300,10 +1351,12 @@
       return cpQuoteId ? Number(cpQuoteId.value) || 0 : 0
     }
     if (cpQuoteStrip) {
-      cpQuoteStrip.querySelector('[data-quote-del]')?.addEventListener('click', function () {
-        cpSetQuote(0, '', '')
-        composer.msg('已取消引用')
-      })
+      var cpQuoteDel = cpQuoteStrip.querySelector('[data-quote-del]')
+      if (cpQuoteDel)
+        cpQuoteDel.addEventListener('click', function () {
+          cpSetQuote(0, '', '')
+          composer.msg('已取消引用')
+        })
     }
     // 卡片底栏「引用」：只在当前页有发布框时拦下链接改成就地填充
     document.addEventListener('click', function (e) {
@@ -3070,4 +3123,5 @@
     }
   }
   sendTrack()
+  }
 })()
