@@ -32,8 +32,8 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   // 皮肤包自定义 CSS（B8，机制 src/skinpack.ts）：样式安检门净化后进 <style data-custom-css>，
   // 空串 = 未配置；皮肤包应用 = appearance + customCss 两键一起写，无独立存储
   customCss: '',
-  // 页脚「站点足迹」统计 JSON（{posts,chars,since}）：每晚 cron 刷新 + 冷启动首次播种
-  // （refreshFootStats），前台页脚名片读这里——展示口径滞后一夜可接受，不值得每次渲染都聚合
+  // 页脚「站点足迹」统计 JSON（{posts,chars,since}；since 取文章与微博的最早发布时间）：
+  // 每晚 cron 刷新 + 冷启动首次播种（refreshFootStats），前台页脚名片读这里——展示口径滞后一夜可接受，不值得每次渲染都聚合
   siteFoot: '',
   // 页面边缘缓存的代序号（src/pagecache.ts）：saveSettings 自动换新，后台「一键清理缓存」显式写
   pageCacheEpoch: '',
@@ -1784,26 +1784,40 @@ export async function ensureSchema(db: SqlDb): Promise<void> {
     }
   }
   // 页脚「站点足迹」统计冷启动播种：键缺失（新装/老站升级）时算一次，此后交给每晚 cron 刷新。
-  // upsert 幂等，并发 isolate 重复算也只是同值覆盖
+  // upsert 幂等，并发 isolate 重复算也只是同值覆盖。
+  // siteFootV2：口径升级记账位——since 自 2027-01-02 起同时取文章与微博的最早发布时间，
+  // 存量库（只有 siteFoot 没有 V2）当次冷启动重算一遍，不必等隔夜 cron
   const footRow = await db.prepare("SELECT value FROM settings WHERE key = 'siteFoot'").first()
-  if (!footRow) await refreshFootStats(db).catch(() => {})
+  const footV2Row = await db.prepare("SELECT value FROM settings WHERE key = 'siteFootV2'").first()
+  if (!footRow || !footV2Row) await refreshFootStats(db).catch(() => {})
   // 冷启动/cron 期间写过记账位（ftsSeeded / pagesSeeded / siteFoot），清掉共享快照，
   // 保证紧随其后的业务读取看到播种后的口径
   await invalidateSharedSettings(db)
 }
 
-/** 页脚「站点足迹」统计：累计已发布篇数 / 正文字符量 / 最早发文时间（北京年口径）。
- * 每晚备份 cron 刷新一次 + 冷启动首次播种（键缺失时），页脚名片读 settings.siteFoot */
+/** 页脚「站点足迹」统计：累计已发布篇数 / 正文字符量（文章口径）/ 最早发布时间（北京年口径，
+ * 文章与微博取更早者）。每晚备份 cron 刷新一次 + 冷启动首次播种（键缺失或口径未升级时），
+ * 页脚名片读 settings.siteFoot */
 export async function refreshFootStats(db: SqlDb): Promise<void> {
   const row = await db
     .prepare(
-      "SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(content)), 0) AS c, COALESCE(MIN(COALESCE(published_at, created_at)), 0) AS since FROM posts WHERE status = 'published' AND deleted_at IS NULL"
+      `SELECT
+         (SELECT COUNT(*) FROM posts WHERE status = 'published' AND deleted_at IS NULL) AS n,
+         (SELECT COALESCE(SUM(LENGTH(content)), 0) FROM posts WHERE status = 'published' AND deleted_at IS NULL) AS c,
+         (SELECT COALESCE(MIN(COALESCE(published_at, created_at)), 0) FROM posts WHERE status = 'published' AND deleted_at IS NULL) AS ps,
+         (SELECT COALESCE(MIN(COALESCE(published_at, created_at)), 0) FROM weibo WHERE status = 'published' AND deleted_at IS NULL) AS ws`
     )
-    .first<{ n: number; c: number; since: number }>()
-  await db
-    .prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-    .bind('siteFoot', JSON.stringify({ posts: row?.n ?? 0, chars: row?.c ?? 0, since: row?.since ?? 0 }))
-    .run()
+    .first<{ n: number; c: number; ps: number; ws: number }>()
+  const ps = row?.ps ?? 0
+  const ws = row?.ws ?? 0
+  // 0 表示该边还没有已发布内容；两边都取最早，微博比文章更早时以微博为准
+  const since = ps && ws ? Math.min(ps, ws) : ps || ws
+  await db.batch([
+    db
+      .prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .bind('siteFoot', JSON.stringify({ posts: row?.n ?? 0, chars: row?.c ?? 0, since })),
+    db.prepare("INSERT INTO settings (key, value) VALUES ('siteFootV2', '1') ON CONFLICT(key) DO UPDATE SET value = '1'"),
+  ])
   await invalidateSharedSettings(db)
 }
 
