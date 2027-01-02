@@ -428,14 +428,14 @@ export function headingAnchors(contentHtml: string): { html: string; items: { le
   return { html, items }
 }
 
-/** 页脚「站点名片 + 足迹」（七主题共享）：左侧头像/站名/简介，右侧累计篇数、字数与写作年份。
+/** 页脚「站点名片 + 足迹」（七主题共享）：左侧头像/站名/简介，右侧文章 / 微博 / 播客分类计数、文章字数与起始年。
  * 统计读 settings.siteFoot（cron 每晚刷新 + 冷启动播种，滞后一夜属展示口径），未播种只出名片半边 */
 export function footCardHtml(s: SettingsMap): string {
-  let stats: { posts: number; chars: number; since: number } | null = null
+  let stats: { posts: number; chars: number; since: number; weibos?: number; podcasts?: number } | null = null
   try {
     const v: unknown = JSON.parse(s.siteFoot || 'null')
     if (v && typeof v === 'object' && typeof (v as { posts?: unknown }).posts === 'number') {
-      stats = v as { posts: number; chars: number; since: number }
+      stats = v as { posts: number; chars: number; since: number; weibos?: number; podcasts?: number }
     }
   } catch {
     /* 脏数据按未播种处理，名片照常 */
@@ -447,12 +447,23 @@ export function footCardHtml(s: SettingsMap): string {
   let statsHtml = ''
   if (stats) {
     const year = stats.since ? cstDate(stats.since).getUTCFullYear() : 0
-    const parts = [
-          `共 ${stats.posts} 篇`,
-          stats.chars >= 10000 ? `约 ${(stats.chars / 10000).toFixed(1)} 万字` : stats.chars > 0 ? `约 ${stats.chars} 字` : '',
-          year ? `${year} 年写起` : '',
-        ]
-    const line = parts.filter(Boolean).join(' · ')
+    const chars =
+      stats.chars >= 10000 ? `约 ${(stats.chars / 10000).toFixed(1)} 万字` : stats.chars > 0 ? `约 ${stats.chars} 字` : ''
+    // 分类计数：老 JSON 缺字段按 0 处理；为 0 的类别不占行（纯文章站不挂「0 条微博」），
+    // 播客栏目关闭时也不显示期数
+    const weibos = typeof stats.weibos === 'number' ? stats.weibos : 0
+    const podcasts = typeof stats.podcasts === 'number' ? stats.podcasts : 0
+    const parts: string[] = []
+    if (stats.posts > 0) parts.push(`文章 ${stats.posts} 篇${chars ? `（${chars}）` : ''}`)
+    if (weibos > 0) parts.push(`微博 ${weibos} 条`)
+    if (podcasts > 0 && s.podcastEnabled === '1') parts.push(`播客 ${podcasts} 期`)
+    if (!parts.length) {
+      // 空站（文章 / 微博 / 播客全为 0）：保留「文章 0 篇」占位，与旧版「共 0 篇」的观感一致
+      parts.push(`文章 ${stats.posts} 篇`)
+      if (chars) parts.push(chars)
+    }
+    if (year) parts.push(`${year} 年写起`)
+    const line = parts.join(' · ')
     if (line) statsHtml = `<div class="fc-stats">${line}</div>`
   }
   return `<div class="fc">

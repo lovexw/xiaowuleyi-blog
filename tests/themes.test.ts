@@ -539,7 +539,7 @@ test('wechat 桌面增强：home 有标签/分类时出侧栏，全空则退单�
 
 // ── 页脚站点名片 + 新站引导卡（结构共享，主题 CSS 塑形） ──
 
-test('footCardHtml：统计行（万字换算/起始年）、未播种只出名片、脏 JSON 容错', () => {
+test('footCardHtml：统计行（分类计数/万字换算/起始年）、未播种只出名片、脏 JSON 容错', () => {
   const s = {
     siteName: '山野手记',
     siteDescription: '手写笔记',
@@ -548,7 +548,23 @@ test('footCardHtml：统计行（万字换算/起始年）、未播种只出名�
   const html = footCardHtml(s)
   assert.ok(html.includes('fc-name'), '名片半边')
   assert.ok(html.includes('fc-desc'), '简介')
-  assert.match(html, /fc-stats">共 205 篇 · 约 4\.3 万字 · 2024 年写起/)
+  assert.match(html, /fc-stats">文章 205 篇（约 4\.3 万字） · 2024 年写起/, '旧口径 JSON（无分类计数）仍只出文章与年份')
+  const full = footCardHtml({
+    ...s,
+    podcastEnabled: '1',
+    siteFoot: JSON.stringify({ posts: 213, chars: 347299, weibos: 6087, podcasts: 1, since: Date.UTC(2012, 7, 17, 4) }),
+  })
+  assert.match(full, /fc-stats">文章 213 篇（约 34\.7 万字） · 微博 6087 条 · 播客 1 期 · 2012 年写起/)
+  const noPodcast = footCardHtml({
+    ...s,
+    podcastEnabled: '',
+    siteFoot: JSON.stringify({ posts: 1, chars: 0, weibos: 0, podcasts: 2, since: 0 }),
+  })
+  assert.equal(noPodcast.includes('微博'), false, '0 条微博不占行')
+  assert.equal(noPodcast.includes('播客'), false, '播客栏目关闭不显示期数')
+  assert.match(noPodcast, /fc-stats">文章 1 篇<\/div>/)
+  const empty = footCardHtml({ siteName: 'X', siteFoot: JSON.stringify({ posts: 0, chars: 0, weibos: 0, podcasts: 0, since: 0 }) })
+  assert.match(empty, /fc-stats">文章 0 篇<\/div>/, '空站保留占位')
   const bare = footCardHtml({ siteName: 'X', siteFoot: '' })
   assert.ok(bare.includes('fc-name') && !bare.includes('fc-stats'), '未播种只出名片半边')
   assert.ok(!footCardHtml({ siteName: 'X', siteFoot: 'not-json' }).includes('fc-stats'), '脏 JSON 按未播种容错')
